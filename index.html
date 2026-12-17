@@ -733,8 +733,11 @@ function updatePlayer(dt){
     p.angle = Math.atan2(touch.aim.y, touch.aim.x);
   else if (touch.move.id !== null && Math.hypot(mx,my) > 0.15 && !mouse.down)
     p.angle = Math.atan2(my, mx);
-  else
-    p.angle = Math.atan2((mouse.y - VH/2), (mouse.x - VW/2));
+  else   /* aim through the real camera offset: the camera clamps at the world
+            edges, so the player is NOT always at screen centre — centre-based
+            aim pointed away from the cursor near every edge, worst with the
+            close-quarters shotgun. World-space aim is identical for all weapons. */
+    p.angle = Math.atan2((mouse.y + cam.y) - p.y, (mouse.x + cam.x) - p.x);
   if (mouse.down || touch.fire || (touch.aim.active && Math.hypot(touch.aim.x,touch.aim.y) > 0.55)) attack(p);
 }
 
