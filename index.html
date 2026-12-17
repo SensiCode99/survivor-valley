@@ -743,7 +743,12 @@ function updatePlayer(dt){
 
 /* ---------------- Pickups / bullets / fx ---------------- */
 function updatePickups(dt){
-  for (const p of pickups) if (p.armT > 0) p.armT -= dt;   /* freshly dropped loot must arm before anyone can grab it */
+  for (const p of pickups){
+    if (p.armT > 0) p.armT -= dt;   /* freshly dropped loot must arm before anyone can grab it */
+    /* a swap-dropped weapon can be reclaimed by its dropper only after they
+       step away from it — standing on the spot can never re-trigger the grab */
+    if (p.lastDropper && Math.hypot(p.x-p.lastDropper.x, p.y-p.lastDropper.y) > 90) p.lastDropper = null;
+  }
   for (const f of fighters){
     if (!f.alive) continue;
     for (let i=pickups.length-1;i>=0;i--){
@@ -759,8 +764,9 @@ function updatePickups(dt){
         } else {
           if (f.weapon === p.kind) continue;
           if (f.grabCd > 0) continue;   /* one grab per beat — kills the swap ping-pong */
+          if (p.lastDropper === f) continue;   /* your own drop: step away first, then it's fair game */
           /* swap: drop the old weapon where we stand, un-grabbable for a moment */
-          if (f.weapon !== 'fists') pickups.push({ x:f.x+rand(-14,14), y:f.y+rand(-14,14), kind:f.weapon, bob:0, armT:1.0 });
+          if (f.weapon !== 'fists') pickups.push({ x:f.x+rand(-14,14), y:f.y+rand(-14,14), kind:f.weapon, bob:0, armT:1.0, lastDropper:f });
           f.weapon = p.kind; f.grabCd = 0.75;
           if (f.isPlayer){
             const fl = obtain(floaterPool, floaters);
