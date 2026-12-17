@@ -280,7 +280,7 @@ function makeFighter(name, isPlayer, i){
   const hues = [12,35,90,160,200,265,300,330,50,120,185,230];
   return { name, isPlayer, x:p.x, y:p.y, r:17, hp:100, maxhp:100, alive:true,
     angle: rand(0,TAU), moveAng: rand(0,TAU), speed: isPlayer?235:rand(185,225),
-    weapon:'fists', cooldown:0, dashCd:0, dashT:0, vx:0, vy:0,
+    weapon:'fists', cooldown:0, grabCd:0, dashCd:0, dashT:0, vx:0, vy:0,
     color:`hsl(${hues[i%hues.length]},65%,55%)`, hat:`hsl(${(hues[i%hues.length]+40)%360},70%,35%)`,
     /* bot brain */
     state:'loot', target:null, tx:p.x, ty:p.y, think:rand(0,0.4), stuck:0, lx:p.x, ly:p.y };
@@ -367,7 +367,7 @@ function hurt(victim, dmg, attacker){
     burst(victim.x, victim.y, 12, '#ffd75e', 160);
     /* drop their weapon as loot */
     if (victim.weapon !== 'fists')
-      pickups.push({ x:victim.x, y:victim.y, kind:victim.weapon, bob:0 });
+      pickups.push({ x:victim.x, y:victim.y, kind:victim.weapon, bob:0, armT:0.6 });
     if (attacker){
       addFeed(`${attacker.isPlayer?'YOU':attacker.name} dropped ${victim.isPlayer?'YOU':victim.name} with the ${WEAPONS[attacker.weapon].name}`);
       if (attacker.isPlayer){ kills++; sfx.kill(); showBanner(`💥 You dropped ${victim.name}!`); }
@@ -577,8 +577,10 @@ const sfx = (()=>{
     pop(f){ const r = rel(f); if (!r || f.isPlayer) return;
       if (throttle('pop', 80)) return;
       noiseHit(0.15, 0.22*r.s, 500, { pan:r.pan }); },
-    pickup(){ tone(520, 0.07, 'sine', 0.18); tone(780, 0.1, 'sine', 0.18, { delay:0.06 }); },
-    bandage(){ tone(440, 0.1, 'sine', 0.14); tone(660, 0.12, 'sine', 0.14, { delay:0.08 }); },
+    pickup(){ if (throttle('pickup', 160)) return;   /* can never stack or loop, even if a grab re-fires */
+      tone(520, 0.07, 'sine', 0.18); tone(780, 0.1, 'sine', 0.18, { delay:0.06 }); },
+    bandage(){ if (throttle('bandage', 160)) return;
+      tone(440, 0.1, 'sine', 0.14); tone(660, 0.12, 'sine', 0.14, { delay:0.08 }); },
     gaswarn(){ if (throttle('gas', 1200)) return;
       tone(392, 0.16, 'square', 0.13, { slide:330 });
       tone(392, 0.16, 'square', 0.13, { slide:330, delay:0.22 }); },
@@ -738,10 +740,12 @@ function updatePlayer(dt){
 
 /* ---------------- Pickups / bullets / fx ---------------- */
 function updatePickups(dt){
+  for (const p of pickups) if (p.armT > 0) p.armT -= dt;   /* freshly dropped loot must arm before anyone can grab it */
   for (const f of fighters){
     if (!f.alive) continue;
     for (let i=pickups.length-1;i>=0;i--){
       const p = pickups[i];
+      if (p.armT > 0) continue;   /* a pickup fires exactly once — no instant re-grab of a just-dropped weapon */
       if (Math.hypot(p.x-f.x, p.y-f.y) < f.r + 20){
         if (p.kind === 'bandage'){
           if (f.hp >= f.maxhp) continue;
@@ -751,9 +755,10 @@ function updatePickups(dt){
           if (f.isPlayer) sfx.bandage();
         } else {
           if (f.weapon === p.kind) continue;
-          /* swap: drop the old weapon where we stand */
-          if (f.weapon !== 'fists') pickups.push({ x:f.x+rand(-14,14), y:f.y+rand(-14,14), kind:f.weapon, bob:0 });
-          f.weapon = p.kind;
+          if (f.grabCd > 0) continue;   /* one grab per beat — kills the swap ping-pong */
+          /* swap: drop the old weapon where we stand, un-grabbable for a moment */
+          if (f.weapon !== 'fists') pickups.push({ x:f.x+rand(-14,14), y:f.y+rand(-14,14), kind:f.weapon, bob:0, armT:1.0 });
+          f.weapon = p.kind; f.grabCd = 0.75;
           if (f.isPlayer){
             const fl = obtain(floaterPool, floaters);
             fl.x = f.x; fl.y = f.y-30; fl.txt = WEAPONS[p.kind].name.toUpperCase()+'!';
@@ -1043,6 +1048,7 @@ function step(dt){
   for (const f of fighters){
     if (!f.alive) continue;
     f.cooldown = Math.max(0, f.cooldown - dt);
+    f.grabCd = Math.max(0, (f.grabCd||0) - dt);
     f.dashCd = Math.max(0, f.dashCd - dt);
     f.flashT = Math.max(0, (f.flashT||0) - dt);
     f.swingT = Math.max(0, (f.swingT||0) - dt);
