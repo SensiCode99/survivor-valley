@@ -957,6 +957,30 @@ function drawFighter(f, t){
     ctx.closePath(); ctx.fill(); ctx.stroke();
   }
 }
+/* Toxic-gas fog: pre-baked radial-gradient sprites (same trick as the loot
+   glows — one small canvas per tint, blitted with drawImage, never a
+   per-frame gradient) and a field of drifting blobs seeded once at load.
+   Seeded with a tiny LCG so the fog field is identical on every load. */
+const gasSprites = {};
+function gasSprite(color){
+  if (gasSprites[color]) return gasSprites[color];
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const g2 = cv.getContext('2d');
+  const gr = g2.createRadialGradient(64,64,4,64,64,64);
+  gr.addColorStop(0, color); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g2.fillStyle = gr; g2.fillRect(0,0,128,128);
+  return (gasSprites[color] = cv);
+}
+const GAS_TINTS = ['rgba(150,225,70,.34)', 'rgba(96,190,40,.30)'];
+const GAS_BLOBS = [];
+(function seedGasBlobs(){
+  let s = 20261217;
+  const rnd = ()=>{ s = (s*1103515245 + 12345) & 0x7fffffff; return s/0x7fffffff; };
+  const n = Math.round(120 * (WORLD.w*WORLD.h) / (2600*1900));
+  for (let i=0;i<n;i++) GAS_BLOBS.push({
+    x: rnd()*WORLD.w, y: rnd()*WORLD.h, r: 120 + rnd()*200,
+    ph: rnd()*TAU, sp: 0.05 + rnd()*0.09, tint: rnd() < 0.5 ? 0 : 1 });
+})();
 function drawZone(){
   /* darken everything outside the safe circle */
   ctx.save();
