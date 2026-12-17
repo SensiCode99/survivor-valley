@@ -1,0 +1,280 @@
+#!/usr/bin/env node
+/* =====================================================================
+   SURVIVOR VALLEY — headless test harness (no dependencies).
+
+   Run:  node tests/harness.mjs
+
+   Loads the real game script out of index.html into a vm sandbox with
+   stubbed DOM/canvas/audio, then drives the actual simulation:
+     1. Spawn identity regression      (issue #2 — "cant find where you are")
+     2. Pickup once-only regression    (issue #3 — rifle pickup spam)
+     3. Per-weapon aim/move regression (issue #4 — shotgun breaks mouse)
+     4. Three full driver matches (scripted player vs 23 bots)
+     5. One marathon match through all six gas stages
+
+   A test-only export hook is appended to the evaluated source so the
+   harness can reach the game's internal state; the shipped index.html
+   is never modified.
+   ===================================================================== */
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import vm from 'node:vm';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const html = readFileSync(join(here, '..', 'index.html'), 'utf8');
+const m = html.match(/<script>([\s\S]*)<\/script>/);
+if (!m) { console.error('FAIL: no <script> block found in index.html'); process.exit(1); }
+
+/* ---------------- deterministic RNG ---------------- */
+let rngState = 1234567;
+function seededRandom(){
+  rngState |= 0; rngState = rngState + 0x6D2B79F5 | 0;
+  let t = Math.imul(rngState ^ rngState >>> 15, 1 | rngState);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+  return ((t ^ t >>> 14) >>> 0) / 4294967296;
+}
+
+/* ---------------- browser stubs ---------------- */
+function makeCtx(){
+  const grad = { addColorStop(){} };
+  return new Proxy({}, {
+    get(t, k){
+      if (k === 'createRadialGradient' || k === 'createLinearGradient') return () => grad;
+      if (k in t) return t[k];
+      return () => {};
+    },
+    set(t, k, v){ t[k] = v; return true; }
+  });
+}
+function makeCanvas(){
+  return { width: 0, height: 0, getContext: () => makeCtx(), addEventListener(){} };
+}
+function makeEl(){
+  return { classList: { add(){}, remove(){} }, style: {}, textContent: '', innerHTML: '',
+           addEventListener(){}, getBoundingClientRect: () => ({ left:0, top:0, width:100, height:100 }) };
+}
+const elCache = new Map();
+const gameCanvas = makeCanvas();
+const documentStub = {
+  getElementById(id){
+    if (id === 'game') return gameCanvas;
+    if (!elCache.has(id)) elCache.set(id, makeEl());
+    return elCache.get(id);
+  },
+  createElement: () => makeCanvas(),
+  body: { classList: { add(){}, remove(){} } }
+};
+const sandbox = {
+  console, setTimeout, clearTimeout,
+  performance: { now: () => simNowMs },
+  localStorage: { getItem: () => null, setItem(){} },
+  document: documentStub,
+  addEventListener(){},
+  innerWidth: 1280, innerHeight: 800,
+  AudioContext: undefined, webkitAudioContext: undefined,
+  requestAnimationFrame: () => 0,
+  Math: Object.create(Math, { random: { value: seededRandom } })
+};
+let simNowMs = 0;
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+
+const hook = `
+;globalThis.__game = {
+  get fighters(){ return fighters; }, get player(){ return player; },
+  get pickups(){ return pickups; }, get bullets(){ return bullets; },
+  get floaters(){ return floaters; }, get spawnT(){ return spawnT; },
+  get gameState(){ return gameState; }, get zone(){ return zone; },
+  get zoneStage(){ return zoneStage; }, get placement(){ return placement; },
+  cam, keys, mouse, WEAPONS, SPAWN_GRACE,
+  resetGame, startGame, step, render, updatePlayer, updatePickups, botThink, attack
+};`;
+vm.runInContext(m[1] + hook, sandbox, { filename: 'survivor-valley.js' });
+const G = sandbox.__game;
+if (!G) { console.error('FAIL: game did not expose its state'); process.exit(1); }
+
+/* ---------------- tiny test kit ---------------- */
+let passed = 0, failed = 0;
+function check(name, cond, extra){
+  if (cond) { passed++; console.log('  ok  ' + name); }
+  else { failed++; console.log('  FAIL ' + name + (extra ? ' — ' + extra : '')); }
+}
+function section(t){ console.log('\n== ' + t + ' =='); }
+const STEP = 1/120;
+function sim(seconds){ const n = Math.round(seconds/STEP); for (let i=0;i<n;i++){ simNowMs += STEP*1000; G.step(STEP); } }
+
+/* =====================================================================
+   1. Spawn identity (issue #2)
+   ===================================================================== */
+section('spawn identity — the player is unmissable (issue #2)');
+G.startGame();
+check('player body colour is the unique ivory no bot rolls',
+  G.player.color === '#f5f2e8' && G.fighters.every(f => f.isPlayer || f.color !== '#f5f2e8'));
+check('spawn beacon/grace is active at drop', G.spawnT === G.SPAWN_GRACE, 'spawnT=' + G.spawnT);
+{
+  const bot = G.fighters[1];
+  bot.x = G.player.x + 90; bot.y = G.player.y; bot.weapon = 'rifle'; bot.think = 0;
+  G.botThink(bot, 0.016);
+  check('bots do not target the player during spawn grace', bot.enemy !== G.player);
+}
+sim(G.SPAWN_GRACE + 0.1);
+check('spawn grace expires', G.spawnT === 0, 'spawnT=' + G.spawnT);
+{
+  const bot = G.fighters[1];
+  G.player.alive = true; G.player.hp = 100;   // in case a roamer got lucky during the grace sim
+  bot.x = G.player.x + 90; bot.y = G.player.y; bot.think = 0;
+  G.botThink(bot, 0.016);
+  check('bots may engage once grace ends', bot.enemy === G.player || bot.state === 'fight');
+}
+{
+  G.player.x = 140; G.player.y = 140; G.render(0);
+  check('camera clamps at the world corner (player off-centre)',
+    G.cam.x === 0 && G.cam.y === 0, `cam=${G.cam.x},${G.cam.y}`);
+}
+
+/* =====================================================================
+   2. Pickup once-only (issue #3)
+   ===================================================================== */
+section('pickups fire exactly once — no swap ping-pong (issue #3)');
+for (const kind of ['shotgun', 'rifle', 'pistol', 'machete']){
+  G.startGame();
+  for (const f of G.fighters) if (!f.isPlayer) f.alive = false;   // isolate: no bot may grab the test loot
+  const p = G.player;
+  p.x = 1300; p.y = 600; p.weapon = kind === 'rifle' ? 'pistol' : 'rifle';  // start armed with something else
+  const startWeapon = p.weapon;
+  G.pickups.length = 0;
+  G.pickups.push({ x: p.x, y: p.y, kind, bob: 0 });          // stand right on the loot
+  let swaps = 0, last = p.weapon, toasts = 0;
+  const n = Math.round(2/STEP);
+  for (let i=0;i<n;i++){
+    simNowMs += STEP*1000; G.step(STEP);
+    if (p.weapon !== last){ swaps++; last = p.weapon; }
+  }
+  toasts = G.floaters.filter(f => /!$/.test(f.txt)).length;
+  check(`${kind}: exactly one swap in 2s standing on the spot (was: ~240)`,
+    swaps === 1 && p.weapon === kind, `swaps=${swaps} weapon=${p.weapon} from=${startWeapon}`);
+  check(`${kind}: at most one pickup toast alive`, toasts <= 1, 'toasts=' + toasts);
+  check(`${kind}: dropped weapon is still on the ground, grabbable later`,
+    G.pickups.some(pk => pk.kind === startWeapon));
+}
+{
+  /* swap-back is allowed — but only after stepping away from your drop */
+  G.startGame();
+  for (const f of G.fighters) if (!f.isPlayer) f.alive = false;
+  const p = G.player;
+  p.x = 1300; p.y = 600; p.weapon = 'rifle';
+  G.pickups.length = 0;
+  G.pickups.push({ x: p.x, y: p.y, kind: 'shotgun', bob: 0 });
+  sim(0.3);
+  check('swap to shotgun happened', p.weapon === 'shotgun', 'weapon=' + p.weapon);
+  p.x += 220; sim(0.8);                       // step well away, let the grab cooldown lapse
+  const drop = G.pickups.find(pk => pk.kind === 'rifle');
+  check('dropped rifle waits on the ground', !!drop);
+  if (drop){ p.x = drop.x; p.y = drop.y; }
+  sim(0.3);
+  check('walking back over it reclaims the rifle', p.weapon === 'rifle', 'weapon=' + p.weapon);
+}
+{
+  G.startGame();
+  for (const f of G.fighters) if (!f.isPlayer) f.alive = false;
+  const p = G.player; p.hp = p.maxhp; p.x = 1300; p.y = 600;
+  G.pickups.length = 0;
+  G.pickups.push({ x: p.x, y: p.y, kind: 'bandage', bob: 0 });
+  sim(0.5);
+  check('bandage at full HP is not consumed', G.pickups.length === 1 && p.hp === p.maxhp);
+  p.hp = 50; sim(0.5);
+  check('bandage heals once when hurt', G.pickups.length === 0 && p.hp === 85, 'hp=' + p.hp);
+}
+
+/* =====================================================================
+   3. Movement + mouse aim identical for every weapon (issue #4)
+   ===================================================================== */
+section('equip each weapon — movement and mouse aim (issue #4)');
+for (const kind of ['fists', 'shotgun', 'rifle', 'pistol', 'machete']){
+  for (const [px, py] of [[140,140], [1300,600], [2460,1760]]){
+    G.startGame();
+    for (const f of G.fighters) if (!f.isPlayer) f.alive = false;   // isolate: nobody shoots the test subject
+    const p = G.player;
+    p.x = px; p.y = py; p.weapon = kind;
+    G.render(0);                                   // settle the camera
+    G.mouse.x = 900; G.mouse.y = 150; G.mouse.down = false;
+    const x0 = p.x;
+    for (const k of Object.keys(G.keys)) G.keys[k] = false;
+    G.keys['d'] = true;                            // run right while aiming
+    simNowMs += STEP*1000; G.step(STEP);
+    const expected = Math.atan2((G.mouse.y + G.cam.y) - p.y, (G.mouse.x + G.cam.x) - p.x);
+    let da = Math.abs(p.angle - expected) % (Math.PI*2);
+    if (da > Math.PI) da = Math.PI*2 - da;
+    check(`${kind} @${px},${py}: aim matches cursor through the camera`, da < 1e-6, 'err=' + da.toFixed(4));
+    check(`${kind} @${px},${py}: WASD movement works`, p.x > x0, `x ${x0} -> ${p.x}`);
+    G.keys['d'] = false;
+    /* hold the mouse down: firing must not freeze movement or aim */
+    G.mouse.down = true;
+    const x1 = p.x; G.keys['a'] = true;
+    for (let i=0;i<30;i++){ simNowMs += STEP*1000; G.step(STEP); }
+    G.keys['a'] = false; G.mouse.down = false;
+    check(`${kind} @${px},${py}: still moves while mouse held (firing)`, p.x < x1, `x ${x1} -> ${p.x}`);
+    const fired = kind === 'fists' || kind === 'machete' ? (p.swingT > 0 || p.cooldown > 0)
+                                                       : (G.bullets.length > 0 || p.cooldown > 0);
+    check(`${kind} @${px},${py}: attack fired while mouse held`, fired);
+  }
+}
+
+/* =====================================================================
+   4/5. Driver matches + marathon
+   ===================================================================== */
+function drivePlayer(){
+  const p = G.player; if (!p || !p.alive) return;
+  for (const k of Object.keys(G.keys)) G.keys[k] = false;
+  let tx = G.zone.x, ty = G.zone.y, e = null, ed = 1e9;
+  for (const f of G.fighters){
+    if (f === p || !f.alive) continue;
+    const d = Math.hypot(f.x - p.x, f.y - p.y);
+    if (d < ed){ ed = d; e = f; }
+  }
+  if (p.weapon === 'fists'){
+    let best = null, bd = 1e9;
+    for (const pk of G.pickups){
+      if (pk.kind === 'bandage') continue;
+      const d = Math.hypot(pk.x - p.x, pk.y - p.y);
+      if (d < bd){ bd = d; best = pk; }
+    }
+    if (best){ tx = best.x; ty = best.y; }
+  } else if (e && ed < 420){ tx = e.x; ty = e.y; }
+  if (Math.abs(tx - p.x) > 12) G.keys[tx > p.x ? 'd' : 'a'] = true;
+  if (Math.abs(ty - p.y) > 12) G.keys[ty > p.y ? 's' : 'w'] = true;
+  const aim = (e && ed < 460) ? e : { x: tx, y: ty };
+  G.mouse.x = aim.x - G.cam.x; G.mouse.y = aim.y - G.cam.y;
+  G.mouse.down = !!(e && ed < G.WEAPONS[p.weapon].range + 20);
+}
+function playMatch(maxMinutes){
+  G.startGame();
+  const maxSteps = Math.round(maxMinutes*60/STEP);
+  let i = 0;
+  while (G.gameState === 'playing' && i < maxSteps){
+    drivePlayer();
+    simNowMs += STEP*1000; G.step(STEP);
+    if (i % 30 === 0) G.render(i*STEP);
+    i++;
+  }
+  return { steps: i, state: G.gameState, stage: G.zoneStage, placement: G.placement };
+}
+section('driver matches — three full games, scripted player');
+for (let match = 1; match <= 3; match++){
+  rngState = 1000 * match + 77;
+  const r = playMatch(12);
+  check(`match ${match} ends with a placement`, r.state === 'over' && r.placement >= 1 && r.placement <= 24,
+    JSON.stringify(r));
+}
+section('marathon — one match through all six gas stages');
+{
+  rngState = 424242;
+  const r = playMatch(25);
+  check('marathon reaches the final gas stage or a finish',
+    r.stage >= 5 || r.state === 'over', JSON.stringify(r));
+  check('marathon ends cleanly', r.state === 'over', JSON.stringify(r));
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

@@ -248,6 +248,9 @@ try { const b = parseInt(localStorage.getItem('sv_best_place'), 10);
   if (b >= 1 && b <= 24) bestPlace = b; } catch(e) {}
 /* Feel state: screen shake, hitmarker, heartbeat timer, milestone tracker */
 let shake = 0, hitmarkT = 0, hitmarkX = 0, hitmarkY = 0, heartT = 0, lastAlive = 24;
+/* Spawn moment: beacon + bot grace while the player gets their bearings */
+const SPAWN_GRACE = 2.5;
+let spawnT = 0;
 function addShake(m){ shake = Math.min(9, shake + m); }
 const zone = { x:WORLD.w/2, y:WORLD.h/2, r:1500, targetR:1500, tx:WORLD.w/2, ty:WORLD.h/2,
                phase:'wait', timer:14, dps:4 };
@@ -277,7 +280,7 @@ function makeFighter(name, isPlayer, i){
   const hues = [12,35,90,160,200,265,300,330,50,120,185,230];
   return { name, isPlayer, x:p.x, y:p.y, r:17, hp:100, maxhp:100, alive:true,
     angle: rand(0,TAU), moveAng: rand(0,TAU), speed: isPlayer?235:rand(185,225),
-    weapon:'fists', cooldown:0, dashCd:0, dashT:0, vx:0, vy:0,
+    weapon:'fists', cooldown:0, grabCd:0, dashCd:0, dashT:0, vx:0, vy:0,
     color:`hsl(${hues[i%hues.length]},65%,55%)`, hat:`hsl(${(hues[i%hues.length]+40)%360},70%,35%)`,
     /* bot brain */
     state:'loot', target:null, tx:p.x, ty:p.y, think:rand(0,0.4), stuck:0, lx:p.x, ly:p.y };
@@ -299,6 +302,9 @@ function resetGame(){
   Object.assign(zone, { x:WORLD.w/2, y:WORLD.h/2, r:1500, targetR:1500,
     tx:WORLD.w/2, ty:WORLD.h/2, phase:'wait', timer:10, dps:3 });
   player = makeFighter('YOU', true, 0); fighters.push(player);
+  /* the player wears colours no bot can roll, so you can always find YOU */
+  player.color = '#f5f2e8'; player.hat = '#ffd75e';
+  spawnT = SPAWN_GRACE;
   for (let i=0;i<23;i++) fighters.push(makeFighter(BOT_NAMES[i], false, i+1));
   dropLoot(46);
   feed.length = 0; feedEl.innerHTML = '';
@@ -361,7 +367,7 @@ function hurt(victim, dmg, attacker){
     burst(victim.x, victim.y, 12, '#ffd75e', 160);
     /* drop their weapon as loot */
     if (victim.weapon !== 'fists')
-      pickups.push({ x:victim.x, y:victim.y, kind:victim.weapon, bob:0 });
+      pickups.push({ x:victim.x, y:victim.y, kind:victim.weapon, bob:0, armT:0.6 });
     if (attacker){
       addFeed(`${attacker.isPlayer?'YOU':attacker.name} dropped ${victim.isPlayer?'YOU':victim.name} with the ${WEAPONS[attacker.weapon].name}`);
       if (attacker.isPlayer){ kills++; sfx.kill(); showBanner(`💥 You dropped ${victim.name}!`); }
@@ -571,8 +577,10 @@ const sfx = (()=>{
     pop(f){ const r = rel(f); if (!r || f.isPlayer) return;
       if (throttle('pop', 80)) return;
       noiseHit(0.15, 0.22*r.s, 500, { pan:r.pan }); },
-    pickup(){ tone(520, 0.07, 'sine', 0.18); tone(780, 0.1, 'sine', 0.18, { delay:0.06 }); },
-    bandage(){ tone(440, 0.1, 'sine', 0.14); tone(660, 0.12, 'sine', 0.14, { delay:0.08 }); },
+    pickup(){ if (throttle('pickup', 160)) return;   /* can never stack or loop, even if a grab re-fires */
+      tone(520, 0.07, 'sine', 0.18); tone(780, 0.1, 'sine', 0.18, { delay:0.06 }); },
+    bandage(){ if (throttle('bandage', 160)) return;
+      tone(440, 0.1, 'sine', 0.14); tone(660, 0.12, 'sine', 0.14, { delay:0.08 }); },
     gaswarn(){ if (throttle('gas', 1200)) return;
       tone(392, 0.16, 'square', 0.13, { slide:330 });
       tone(392, 0.16, 'square', 0.13, { slide:330, delay:0.22 }); },
@@ -597,6 +605,7 @@ function botThink(f, dt){
     let enemy = null, ed = 1e9;
     for (const o of fighters){
       if (o===f || !o.alive) continue;
+      if (o.isPlayer && spawnT > 0) continue;   /* spawn grace: nobody jumps you off the drop */
       const d = Math.hypot(o.x-f.x, o.y-f.y);
       if (d < ed && d < 460 && !lineBlocked(f.x,f.y,o.x,o.y)){ enemy = o; ed = d; }
     }
@@ -724,17 +733,27 @@ function updatePlayer(dt){
     p.angle = Math.atan2(touch.aim.y, touch.aim.x);
   else if (touch.move.id !== null && Math.hypot(mx,my) > 0.15 && !mouse.down)
     p.angle = Math.atan2(my, mx);
-  else
-    p.angle = Math.atan2((mouse.y - VH/2), (mouse.x - VW/2));
+  else   /* aim through the real camera offset: the camera clamps at the world
+            edges, so the player is NOT always at screen centre — centre-based
+            aim pointed away from the cursor near every edge, worst with the
+            close-quarters shotgun. World-space aim is identical for all weapons. */
+    p.angle = Math.atan2((mouse.y + cam.y) - p.y, (mouse.x + cam.x) - p.x);
   if (mouse.down || touch.fire || (touch.aim.active && Math.hypot(touch.aim.x,touch.aim.y) > 0.55)) attack(p);
 }
 
 /* ---------------- Pickups / bullets / fx ---------------- */
 function updatePickups(dt){
+  for (const p of pickups){
+    if (p.armT > 0) p.armT -= dt;   /* freshly dropped loot must arm before anyone can grab it */
+    /* a swap-dropped weapon can be reclaimed by its dropper only after they
+       step away from it — standing on the spot can never re-trigger the grab */
+    if (p.lastDropper && Math.hypot(p.x-p.lastDropper.x, p.y-p.lastDropper.y) > 90) p.lastDropper = null;
+  }
   for (const f of fighters){
     if (!f.alive) continue;
     for (let i=pickups.length-1;i>=0;i--){
       const p = pickups[i];
+      if (p.armT > 0) continue;   /* a pickup fires exactly once — no instant re-grab of a just-dropped weapon */
       if (Math.hypot(p.x-f.x, p.y-f.y) < f.r + 20){
         if (p.kind === 'bandage'){
           if (f.hp >= f.maxhp) continue;
@@ -744,9 +763,11 @@ function updatePickups(dt){
           if (f.isPlayer) sfx.bandage();
         } else {
           if (f.weapon === p.kind) continue;
-          /* swap: drop the old weapon where we stand */
-          if (f.weapon !== 'fists') pickups.push({ x:f.x+rand(-14,14), y:f.y+rand(-14,14), kind:f.weapon, bob:0 });
-          f.weapon = p.kind;
+          if (f.grabCd > 0) continue;   /* one grab per beat — kills the swap ping-pong */
+          if (p.lastDropper === f) continue;   /* your own drop: step away first, then it's fair game */
+          /* swap: drop the old weapon where we stand, un-grabbable for a moment */
+          if (f.weapon !== 'fists') pickups.push({ x:f.x+rand(-14,14), y:f.y+rand(-14,14), kind:f.weapon, bob:0, armT:1.0, lastDropper:f });
+          f.weapon = p.kind; f.grabCd = 0.75;
           if (f.isPlayer){
             const fl = obtain(floaterPool, floaters);
             fl.x = f.x; fl.y = f.y-30; fl.txt = WEAPONS[p.kind].name.toUpperCase()+'!';
@@ -924,9 +945,16 @@ function drawFighter(f, t){
   ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(f.x-17, f.y-27, 34, 5);
   ctx.fillStyle = f.hp > 30 ? '#37d67a' : '#ff6b6b';
   ctx.fillRect(f.x-17, f.y-27, 34 * clamp(f.hp,0,100)/100, 5);
-  if (f.isPlayer){ /* direction arrow ring */
-    ctx.strokeStyle = 'rgba(255,215,94,.8)'; ctx.lineWidth = 2;
+  if (f.isPlayer){ /* unmissable: double gold ring + bouncing marker overhead */
+    ctx.strokeStyle = '#ffd75e'; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(f.x, f.y, f.r+6+Math.sin(t*4)*1.5, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(f.x, f.y, f.r+10+Math.sin(t*4)*1.5, 0, TAU); ctx.stroke();
+    const bobY = Math.sin(t*5)*3;
+    ctx.fillStyle = '#ffd75e'; ctx.strokeStyle = '#20130a'; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(f.x-7, f.y-52+bobY); ctx.lineTo(f.x+7, f.y-52+bobY); ctx.lineTo(f.x, f.y-42+bobY);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
   }
 }
 function drawZone(){
@@ -961,6 +989,16 @@ function render(t){
     ctx.globalAlpha = 1; ctx.fillStyle = '#fff7dd';
     ctx.beginPath(); ctx.arc(b.x, b.y, b.r*0.55, 0, TAU); ctx.fill(); }
   for (const f of fighters) if (f.alive) drawFighter(f, t);
+  if (spawnT > 0 && player && player.alive){   /* spawn beacon: expanding rings + a light pillar on YOU */
+    const age = SPAWN_GRACE - spawnT;
+    ctx.fillStyle = `rgba(255,215,94,${0.10 + 0.05*Math.sin(t*6)})`;
+    ctx.fillRect(player.x-3, 0, 6, player.y);
+    for (let k=0;k<3;k++){
+      const ph = (age*0.9 + k/3) % 1;
+      ctx.strokeStyle = `rgba(255,215,94,${((1-ph)*0.8).toFixed(3)})`; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(player.x, player.y, 20 + ph*130, 0, TAU); ctx.stroke();
+    }
+  }
   if (hitmarkT > 0){   /* hitmarker X where your shot just landed */
     ctx.strokeStyle = `rgba(255,240,200,${clamp(hitmarkT/0.09,0,1)})`; ctx.lineWidth = 2.5;
     const s = 7;
@@ -1013,11 +1051,13 @@ function render(t){
 const STEP = 1/120;
 let last = 0, acc = 0;
 function step(dt){
+  spawnT = Math.max(0, spawnT - dt);
   updateZone(dt);
   updatePlayer(dt);
   for (const f of fighters){
     if (!f.alive) continue;
     f.cooldown = Math.max(0, f.cooldown - dt);
+    f.grabCd = Math.max(0, (f.grabCd||0) - dt);
     f.dashCd = Math.max(0, f.dashCd - dt);
     f.flashT = Math.max(0, (f.flashT||0) - dt);
     f.swingT = Math.max(0, (f.swingT||0) - dt);
@@ -1062,6 +1102,7 @@ function startGame(){
   $('help').classList.remove('hidden');
   if ('ontouchstart' in window) $('touchUI').classList.remove('hidden');
   $('zoneSub').textContent = 'Grab loot! First shrink coming…';
+  showBanner('🎯 That gold ring is YOU — good luck!');
   addFeed('24 survivors dropped into the valley!');
 }
 function endGame(won){
