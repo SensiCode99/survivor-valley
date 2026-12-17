@@ -222,7 +222,7 @@ function lineBlocked(x1,y1,x2,y2){
 /* ---------------- Weapons ---------------- */
 const WEAPONS = {
   fists:  { name:'Fists',         dmg:8,  rate:0.32, range:46,  speed:0,    pellets:1, spread:0,    melee:true,  color:'#f5e6c8' },
-  shotgun:{ name:'Shotgun',       dmg:9,  rate:0.85, range:330, speed:560,  pellets:6, spread:0.42,  melee:false, color:'#ffd75e' },
+  shotgun:{ name:'Shotgun',       dmg:9,  rate:0.62, range:330, speed:560,  pellets:6, spread:0.42,  melee:false, color:'#ffd75e', mag:6, shellTime:0.4 },
   rifle:  { name:'Hunting Rifle', dmg:34, rate:0.95, range:640, speed:820,  pellets:1, spread:0.02,  melee:false, color:'#7ee8fa' },
   pistol: { name:'Pistol',        dmg:6,  rate:0.16, range:430, speed:760,  pellets:1, spread:0.05,  melee:false, color:'#c0c8ff' },
   machete:{ name:'Machete',       dmg:26, rate:0.5,  range:58,  speed:0,    pellets:1, spread:0,     melee:true,  color:'#e08a4c' },
@@ -280,7 +280,7 @@ function makeFighter(name, isPlayer, i){
   const hues = [12,35,90,160,200,265,300,330,50,120,185,230];
   return { name, isPlayer, x:p.x, y:p.y, r:17, hp:100, maxhp:100, alive:true,
     angle: rand(0,TAU), moveAng: rand(0,TAU), speed: isPlayer?235:rand(185,225),
-    weapon:'fists', cooldown:0, grabCd:0, dashCd:0, dashT:0, vx:0, vy:0,
+    weapon:'fists', cooldown:0, ammo:0, reloadT:0, grabCd:0, dashCd:0, dashT:0, vx:0, vy:0,
     color:`hsl(${hues[i%hues.length]},65%,55%)`, hat:`hsl(${(hues[i%hues.length]+40)%360},70%,35%)`,
     /* bot brain */
     state:'loot', target:null, tx:p.x, ty:p.y, think:rand(0,0.4), stuck:0, lx:p.x, ly:p.y };
