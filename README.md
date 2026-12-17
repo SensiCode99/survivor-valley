@@ -36,7 +36,8 @@ no external assets. Just open `index.html` in a browser and play.
 
 - A U-shaped block of buildings, a walled gas station (with a doorway), split-rail
   fences, trees, rocks, and wrecked cars all block movement and bullets — use them as cover.
-- The minimap (bottom-right) shows the safe circle and every living survivor.
+- The minimap (bottom-right) shows the safe circle, where it's shrinking to, points of
+  interest (gas station, store block, the wrecked cars) and every living survivor.
 - The kill feed (top-right) announces every takedown and how it happened.
 
 ## Tech
@@ -44,6 +45,16 @@ no external assets. Just open `index.html` in a browser and play.
 - Single self-contained `index.html` — no build step, no dependencies, no assets.
 - Bot survivors run a simple state machine: seek loot → fight → flee to the zone → heal.
 - The gas zone shrinks through 6 stages, from a 4 HP/s tickle to a 30 HP/s finisher.
+- Fixed-timestep simulation (120 Hz accumulator) so gameplay speed is identical on
+  60 Hz and 120 Hz screens, with rendering on every animation frame.
+- Scenery (ground + obstacles) is pre-rendered once to an offscreen canvas and blitted
+  per frame; obstacles live in a spatial grid so collision, bullet and sight-line checks
+  only test nearby scenery; bullets, particles and floaters are object-pooled.
+- All sound is synthesized live with WebAudio — per-weapon gunshots with distance
+  falloff and stereo pan, hit markers, kill confirms, gas warnings, a low-health
+  heartbeat — zero audio files.
+- The end screen reports placement, kills, damage dealt/taken, gun accuracy and time
+  survived; your best placement is remembered between visits (localStorage).
 
 ## License
 

@@ -995,6 +995,12 @@ function render(t){
   const sx = mw/WORLD.w, sy = mh/WORLD.h;
   ctx.strokeStyle = '#9be15d'; ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.arc(mx0 + zone.x*sx, my0 + zone.y*sy, zone.r*sx, 0, TAU); ctx.stroke();
+  if (zone.phase === 'shrink'){   /* where the circle is heading */
+    ctx.strokeStyle = 'rgba(255,255,255,.55)';
+    ctx.beginPath(); ctx.arc(mx0 + zone.tx*sx, my0 + zone.ty*sy, zone.targetR*sx, 0, TAU); ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(245,230,200,.8)';   /* points of interest */
+  for (const p of POIS) ctx.fillRect(mx0 + p[0]*sx - 1.5, my0 + p[1]*sy - 1.5, 3, 3);
   for (const f of fighters){ if (!f.alive) continue;
     ctx.fillStyle = f.isPlayer ? '#ffd75e' : '#ff6b6b';
     ctx.fillRect(mx0 + f.x*sx - (f.isPlayer?2.5:1.5), my0 + f.y*sy - (f.isPlayer?2.5:1.5), f.isPlayer?5:3, f.isPlayer?5:3); }
@@ -1045,7 +1051,9 @@ requestAnimationFrame(loop);
 
 /* ---------------- Game flow ---------------- */
 function startGame(){
+  sfx.unlock();   /* browsers only allow audio after a user gesture */
   resetGame();
+  bannerEl.classList.remove('show');
   gameState = 'playing';
   $('startScreen').classList.add('hidden');
   $('endScreen').classList.add('hidden');
@@ -1067,6 +1075,19 @@ function endGame(won){
     : 'The valley claims another… but what a fight.';
   $('endPlace').textContent = `Placement: #${placement} of 24`;
   $('endKills').textContent = `Survivors dropped: ${kills}`;
+  const accPct = pStats.shots > 0 ? Math.min(100, Math.round(pStats.hits/pStats.shots*100)) : 100;
+  const mm = Math.floor(pStats.time/60), ss = String(Math.floor(pStats.time%60)).padStart(2,'0');
+  $('endStats').innerHTML =
+    `Damage dealt: ${Math.round(pStats.dealt)} · Damage taken: ${Math.round(pStats.taken)}<br>` +
+    `Gun accuracy: ${accPct}% (${pStats.hits}/${pStats.shots}) · Time survived: ${mm}:${ss}`;
+  if (placement < bestPlace){
+    bestPlace = placement;
+    try { localStorage.setItem('sv_best_place', String(bestPlace)); } catch(e) {}
+    $('endBest').textContent = `🏅 New best placement: #${placement} of 24!`;
+  } else {
+    $('endBest').textContent = `Best placement: #${bestPlace} of 24`;
+  }
+  if (won) sfx.win(); else sfx.lose();
   $('touchUI').classList.add('hidden');
   setTimeout(()=> $('endScreen').classList.remove('hidden'), won ? 600 : 900);
 }
