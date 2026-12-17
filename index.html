@@ -157,27 +157,57 @@ addOb(560,880,180,90,'car'); addOb(1860,880,180,90,'car');
 /* Rocks */
 addOb(1240,950,40,40,'rock'); addOb(1320,950,40,40,'rock');
 
-/* Circle-vs-rect collision: push the circle out of every obstacle. */
+/* Spatial grid over the static obstacles: collision, bullet and sight-line
+   checks only test scenery in nearby cells instead of all ~30 rects. */
+obstacles.forEach((o,i)=> o.idx = i);
+const GRID_CELL = 128, GRID_COLS = Math.ceil(WORLD.w/GRID_CELL), GRID_ROWS = Math.ceil(WORLD.h/GRID_CELL);
+const obstacleGrid = new Map();
+for (const o of obstacles){
+  const x0 = Math.max(0, Math.floor(o.x/GRID_CELL)), x1 = Math.min(GRID_COLS-1, Math.floor((o.x+o.w-1)/GRID_CELL));
+  const y0 = Math.max(0, Math.floor(o.y/GRID_CELL)), y1 = Math.min(GRID_ROWS-1, Math.floor((o.y+o.h-1)/GRID_CELL));
+  for (let cx=x0; cx<=x1; cx++) for (let cy=y0; cy<=y1; cy++){
+    const k = cx + cy*GRID_COLS;
+    if (!obstacleGrid.has(k)) obstacleGrid.set(k, []);
+    obstacleGrid.get(k).push(o);
+  }
+}
+let gridStamp = 0;
+/* Invoke cb(o) exactly once per obstacle overlapping the bbox. */
+function obstaclesNear(x0,y0,x1,y1,cb){
+  const stamp = ++gridStamp;
+  const cx0 = Math.max(0, Math.floor(x0/GRID_CELL)), cx1 = Math.min(GRID_COLS-1, Math.floor(x1/GRID_CELL));
+  const cy0 = Math.max(0, Math.floor(y0/GRID_CELL)), cy1 = Math.min(GRID_ROWS-1, Math.floor(y1/GRID_CELL));
+  for (let cx=cx0; cx<=cx1; cx++) for (let cy=cy0; cy<=cy1; cy++){
+    const cell = obstacleGrid.get(cx + cy*GRID_COLS);
+    if (!cell) continue;
+    for (const o of cell){ if (o._stamp === stamp) continue; o._stamp = stamp; cb(o); }
+  }
+}
+/* Points of interest, shown on the minimap */
+const POIS = [[1300,210],[1300,950],[650,925],[1950,925]];
+
+/* Circle-vs-rect collision: push the circle out of nearby obstacles. */
 function collide(e){
-  for (const o of obstacles){
+  obstaclesNear(e.x-e.r, e.y-e.r, e.x+e.r, e.y+e.r, o => {
     const nx = clamp(e.x, o.x, o.x+o.w), ny = clamp(e.y, o.y, o.y+o.h);
     let dx = e.x-nx, dy = e.y-ny; const d2 = dx*dx+dy*dy;
     if (d2 < e.r*e.r){
-      if (d2 === 0){ e.y = o.y - e.r; continue; }
+      if (d2 === 0){ e.y = o.y - e.r; return; }
       const d = Math.sqrt(d2), push = e.r - d;
       e.x += dx/d*push; e.y += dy/d*push;
     }
-  }
+  });
   e.x = clamp(e.x, e.r, WORLD.w-e.r); e.y = clamp(e.y, e.r, WORLD.h-e.r);
 }
 function lineBlocked(x1,y1,x2,y2){
-  /* cheap segment vs rect test, sampled */
+  /* cheap segment vs rect test, sampled — grid-checked per sample point */
   const steps = Math.ceil(Math.hypot(x2-x1,y2-y1)/26);
-  for (let i=1;i<steps;i++){
+  let blocked = false;
+  for (let i=1;i<steps && !blocked;i++){
     const t=i/steps, x=x1+(x2-x1)*t, y=y1+(y2-y1)*t;
-    for (const o of obstacles) if (x>o.x&&x<o.x+o.w&&y>o.y&&y<o.y+o.h) return true;
+    obstaclesNear(x-1,y-1,x+1,y+1, o => { if (x>o.x&&x<o.x+o.w&&y>o.y&&y<o.y+o.h) blocked = true; });
   }
-  return false;
+  return blocked;
 }
 
 /* ---------------- Weapons ---------------- */
@@ -572,57 +602,78 @@ function updateFx(dt){
 }
 
 /* ---------------- Drawing ---------------- */
-function drawGround(){
-  ctx.fillStyle = '#4d6b2f'; ctx.fillRect(0,0,WORLD.w,WORLD.h);
+function drawGround(c){
+  c.fillStyle = '#4d6b2f'; c.fillRect(0,0,WORLD.w,WORLD.h);
   /* mowed checker patches */
-  ctx.fillStyle = 'rgba(0,0,0,.10)';
+  c.fillStyle = 'rgba(0,0,0,.10)';
   for (let x=0;x<WORLD.w;x+=260) for (let y=0;y<WORLD.h;y+=260)
-    if ((((x+y)/260)|0)%2===0) ctx.fillRect(x,y,260,260);
+    if ((((x+y)/260)|0)%2===0) c.fillRect(x,y,260,260);
   /* dirt roads crossing at the middle */
-  ctx.fillStyle = '#8a6f47'; ctx.fillRect(0,900,WORLD.w,120); ctx.fillRect(1240,0,120,WORLD.h);
-  ctx.fillStyle = 'rgba(0,0,0,.15)'; ctx.fillRect(0,900,WORLD.w,6); ctx.fillRect(0,1014,WORLD.w,6);
+  c.fillStyle = '#8a6f47'; c.fillRect(0,900,WORLD.w,120); c.fillRect(1240,0,120,WORLD.h);
+  c.fillStyle = 'rgba(0,0,0,.15)'; c.fillRect(0,900,WORLD.w,6); c.fillRect(0,1014,WORLD.w,6);
   /* dirt lot (gas-station forecourt clearing in the centre) */
-  ctx.fillStyle = '#7d6240'; ctx.fillRect(1080,760,440,440);
-  ctx.fillStyle = '#8a6f47'; ctx.fillRect(1120,800,360,360);
+  c.fillStyle = '#7d6240'; c.fillRect(1080,760,440,440);
+  c.fillStyle = '#8a6f47'; c.fillRect(1120,800,360,360);
   /* fields */
-  ctx.fillStyle = '#5d7a35'; ctx.fillRect(240,420,420,300); ctx.fillRect(1940,420,420,300);
-  ctx.fillRect(240,1180,420,300); ctx.fillRect(1940,1180,420,300);
+  c.fillStyle = '#5d7a35'; c.fillRect(240,420,420,300); c.fillRect(1940,420,420,300);
+  c.fillRect(240,1180,420,300); c.fillRect(1940,1180,420,300);
 }
-function drawObstacles(){
+function drawObstacles(c){
   for (const o of obstacles){
     if (o.kind==='building'){
       /* house / store block: walls, roof trim, lit windows */
-      ctx.fillStyle = '#6e5136'; ctx.fillRect(o.x,o.y,o.w,o.h);
-      ctx.fillStyle = '#8a6a45'; ctx.fillRect(o.x,o.y,o.w,10);
-      ctx.fillStyle = '#ffe9a8';
+      c.fillStyle = '#6e5136'; c.fillRect(o.x,o.y,o.w,o.h);
+      c.fillStyle = '#8a6a45'; c.fillRect(o.x,o.y,o.w,10);
+      c.fillStyle = '#ffe9a8';
       const n = Math.floor(o.w/70);
-      for (let i=0;i<n;i++) ctx.fillRect(o.x+28+i*70, o.y+o.h/2-5, 12, 10);
+      for (let i=0;i<n;i++) c.fillRect(o.x+28+i*70, o.y+o.h/2-5, 12, 10);
     } else if (o.kind==='tree'){
-      ctx.fillStyle = '#5d4028'; ctx.beginPath(); ctx.arc(o.x+o.w/2, o.y+o.h/2, 9, 0, TAU); ctx.fill();
-      ctx.fillStyle = '#2f5d23'; ctx.beginPath();
-      ctx.arc(o.x+o.w/2, o.y+o.h/2, o.w/2, 0, TAU); ctx.fill();
-      ctx.fillStyle = '#3f7a2e'; ctx.beginPath(); ctx.arc(o.x+o.w/2, o.y+o.h/2, o.w/2-10, 0, TAU); ctx.fill();
+      c.fillStyle = '#5d4028'; c.beginPath(); c.arc(o.x+o.w/2, o.y+o.h/2, 9, 0, TAU); c.fill();
+      c.fillStyle = '#2f5d23'; c.beginPath();
+      c.arc(o.x+o.w/2, o.y+o.h/2, o.w/2, 0, TAU); c.fill();
+      c.fillStyle = '#3f7a2e'; c.beginPath(); c.arc(o.x+o.w/2, o.y+o.h/2, o.w/2-10, 0, TAU); c.fill();
     } else if (o.kind==='car'){
       /* wrecked car: rusty body, cabin glass, wheels */
-      ctx.fillStyle = '#7a3b2e'; ctx.fillRect(o.x,o.y,o.w,o.h);
-      ctx.fillStyle = '#93503c'; ctx.fillRect(o.x+8,o.y+8,o.w-16,o.h-16);
-      ctx.fillStyle = '#b9d6dd'; ctx.fillRect(o.x+o.w*0.32, o.y+12, o.w*0.30, o.h-24);
-      ctx.fillStyle = '#222';
-      ctx.beginPath(); ctx.arc(o.x+26, o.y+o.h-4, 9, 0, TAU); ctx.fill();
-      ctx.beginPath(); ctx.arc(o.x+o.w-26, o.y+o.h-4, 9, 0, TAU); ctx.fill();
+      c.fillStyle = '#7a3b2e'; c.fillRect(o.x,o.y,o.w,o.h);
+      c.fillStyle = '#93503c'; c.fillRect(o.x+8,o.y+8,o.w-16,o.h-16);
+      c.fillStyle = '#b9d6dd'; c.fillRect(o.x+o.w*0.32, o.y+12, o.w*0.30, o.h-24);
+      c.fillStyle = '#222';
+      c.beginPath(); c.arc(o.x+26, o.y+o.h-4, 9, 0, TAU); c.fill();
+      c.beginPath(); c.arc(o.x+o.w-26, o.y+o.h-4, 9, 0, TAU); c.fill();
     } else if (o.kind==='fence'){
-      ctx.fillStyle = '#77572f'; ctx.fillRect(o.x,o.y,o.w,o.h);
-      ctx.fillStyle = '#5d4023';
-      for (let x=o.x+8;x<o.x+o.w-6;x+=22) ctx.fillRect(x, o.y+3, 4, o.h-6);
+      c.fillStyle = '#77572f'; c.fillRect(o.x,o.y,o.w,o.h);
+      c.fillStyle = '#5d4023';
+      for (let x=o.x+8;x<o.x+o.w-6;x+=22) c.fillRect(x, o.y+3, 4, o.h-6);
     } else if (o.kind==='rock'){
-      ctx.fillStyle = '#7d7d74'; ctx.fillRect(o.x,o.y,o.w,o.h);
-      ctx.fillStyle = '#9a9a90'; ctx.fillRect(o.x+5,o.y+5,o.w-16,o.h-16);
+      c.fillStyle = '#7d7d74'; c.fillRect(o.x,o.y,o.w,o.h);
+      c.fillStyle = '#9a9a90'; c.fillRect(o.x+5,o.y+5,o.w-16,o.h-16);
     } else {
       /* gas-station / perimeter wall block */
-      ctx.fillStyle = '#4c4a44'; ctx.fillRect(o.x,o.y,o.w,o.h);
-      ctx.fillStyle = '#66635c'; ctx.fillRect(o.x,o.y,o.w,6);
+      c.fillStyle = '#4c4a44'; c.fillRect(o.x,o.y,o.w,o.h);
+      c.fillStyle = '#66635c'; c.fillRect(o.x,o.y,o.w,6);
     }
   }
+}
+/* Pre-rendered scenery: ground + obstacles never change, so they are baked
+   once into an offscreen canvas and blitted each frame — one drawImage in
+   place of hundreds of path ops, the single biggest frame win on phones. */
+const staticLayer = document.createElement('canvas');
+staticLayer.width = WORLD.w; staticLayer.height = WORLD.h;
+(function bakeStatic(){
+  const c = staticLayer.getContext('2d');
+  drawGround(c); drawObstacles(c);
+})();
+/* Loot glow sprites, baked once per colour (drawPickups used to build a
+   fresh radial gradient for every pickup, every frame). */
+const glowSprites = {};
+function glowSprite(color){
+  if (glowSprites[color]) return glowSprites[color];
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const g2 = cv.getContext('2d');
+  const gr = g2.createRadialGradient(32,32,2,32,32,32);
+  gr.addColorStop(0, color); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g2.fillStyle = gr; g2.fillRect(0,0,64,64);
+  return (glowSprites[color] = cv);
 }
 const LOOT_STYLE = {
   shotgun:{ c:'#ffd75e', label:'SHOTGUN' }, rifle:{ c:'#7ee8fa', label:'RIFLE' },
@@ -633,10 +684,10 @@ function drawPickups(t){
   for (const p of pickups){
     const s = LOOT_STYLE[p.kind], bobY = Math.sin(t*3 + p.bob)*4;
     const pulse = 15 + Math.sin(t*5 + p.bob)*3;
-    const g = ctx.createRadialGradient(p.x, p.y+bobY, 2, p.x, p.y+bobY, pulse+12);
-    g.addColorStop(0, s.c); g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.globalAlpha = 0.5; ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(p.x, p.y+bobY, pulse+12, 0, TAU); ctx.fill(); ctx.globalAlpha = 1;
+    const R = pulse + 12;
+    ctx.globalAlpha = 0.5;
+    ctx.drawImage(glowSprite(s.c), p.x - R, p.y + bobY - R, R*2, R*2);
+    ctx.globalAlpha = 1;
     ctx.save(); ctx.translate(p.x, p.y+bobY); ctx.fillStyle = s.c; ctx.strokeStyle = '#20130a'; ctx.lineWidth = 2;
     if (p.kind==='shotgun'){ ctx.fillRect(-9,-3,18,6); ctx.fillRect(4,-5,7,4); ctx.strokeRect(-9,-3,18,6); }
     else if (p.kind==='rifle'){ ctx.fillRect(-12,-2,24,5); ctx.fillRect(-15,-1,4,3); ctx.strokeRect(-12,-2,24,5); }
@@ -709,7 +760,8 @@ function render(t){
   if (WORLD.w < VW) cam.x = (WORLD.w - VW)/2;
   if (WORLD.h < VH) cam.y = (WORLD.h - VH)/2;
   ctx.save(); ctx.translate(-cam.x, -cam.y);
-  drawGround(); drawObstacles(); drawPickups(t); drawZone();
+  ctx.drawImage(staticLayer, 0, 0);
+  drawPickups(t); drawZone();
   for (const b of bullets){ ctx.fillStyle = b.color;
     ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill(); }
   for (const f of fighters) if (f.alive) drawFighter(f, t);
@@ -733,13 +785,13 @@ function render(t){
     ctx.fillRect(mx0 + f.x*sx - (f.isPlayer?2.5:1.5), my0 + f.y*sy - (f.isPlayer?2.5:1.5), f.isPlayer?5:3, f.isPlayer?5:3); }
 }
 
-/* ---------------- Main loop ---------------- */
-let last = 0;
-function loop(ts){
-  requestAnimationFrame(loop);
-  const t = ts/1000;
-  let dt = Math.min(0.05, t - (last || t)); last = t;
-  if (gameState !== 'playing'){ if (player) render(t); return; }
+/* ---------------- Main loop ----------------
+   Fixed-timestep simulation (120 Hz accumulator): gameplay runs at the same
+   speed on a 60 Hz laptop and a 120 Hz phone, and a hitched frame can no
+   longer teleport anyone. Rendering still happens on every rAF. */
+const STEP = 1/120;
+let last = 0, acc = 0;
+function step(dt){
   updateZone(dt);
   updatePlayer(dt);
   for (const f of fighters){
@@ -748,10 +800,21 @@ function loop(ts){
     f.dashCd = Math.max(0, f.dashCd - dt);
     f.flashT = Math.max(0, (f.flashT||0) - dt);
     f.swingT = Math.max(0, (f.swingT||0) - dt);
+    f.muzzleT = Math.max(0, (f.muzzleT||0) - dt);
     if (!f.isPlayer) botThink(f, dt);
   }
   updateBullets(dt); updatePickups(dt); updateFx(dt);
   if (player && player.alive && Math.random() < dt*2) updateHUD();
+}
+function loop(ts){
+  requestAnimationFrame(loop);
+  const t = ts/1000;
+  const frame = Math.min(0.1, t - (last || t)); last = t;
+  if (gameState !== 'playing'){ if (player) render(t); return; }
+  acc += frame;
+  let n = 0;
+  while (acc >= STEP && n < 12){ step(STEP); acc -= STEP; n++; }
+  if (n === 12) acc = 0;   /* long hitch: drop the backlog instead of spiralling */
   render(t);
 }
 requestAnimationFrame(loop);
