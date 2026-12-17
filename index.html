@@ -957,14 +957,58 @@ function drawFighter(f, t){
     ctx.closePath(); ctx.fill(); ctx.stroke();
   }
 }
-function drawZone(){
-  /* darken everything outside the safe circle */
+/* Toxic-gas fog: pre-baked radial-gradient sprites (same trick as the loot
+   glows — one small canvas per tint, blitted with drawImage, never a
+   per-frame gradient) and a field of drifting blobs seeded once at load.
+   Seeded with a tiny LCG so the fog field is identical on every load. */
+const gasSprites = {};
+function gasSprite(color){
+  if (gasSprites[color]) return gasSprites[color];
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const g2 = cv.getContext('2d');
+  const gr = g2.createRadialGradient(64,64,4,64,64,64);
+  gr.addColorStop(0, color); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g2.fillStyle = gr; g2.fillRect(0,0,128,128);
+  return (gasSprites[color] = cv);
+}
+const GAS_TINTS = ['rgba(150,225,70,.34)', 'rgba(96,190,40,.30)'];
+const GAS_BLOBS = [];
+(function seedGasBlobs(){
+  let s = 20261217;
+  const rnd = ()=>{ s = (s*1103515245 + 12345) & 0x7fffffff; return s/0x7fffffff; };
+  const n = Math.round(120 * (WORLD.w*WORLD.h) / (2600*1900));
+  for (let i=0;i<n;i++) GAS_BLOBS.push({
+    x: rnd()*WORLD.w, y: rnd()*WORLD.h, r: 120 + rnd()*200,
+    ph: rnd()*TAU, sp: 0.05 + rnd()*0.09, tint: rnd() < 0.5 ? 0 : 1 });
+})();
+function drawZone(t){
+  /* 1 — deep, saturated haze over everything outside the safe circle:
+     darker and greener than the old wash, so it can never read as grass. */
   ctx.save();
   ctx.beginPath(); ctx.rect(0,0,WORLD.w,WORLD.h);
   ctx.arc(zone.x, zone.y, zone.r, 0, TAU, true);
-  ctx.fillStyle = 'rgba(52,130,24,.45)'; ctx.fill('evenodd');
+  ctx.clip('evenodd');
+  ctx.fillStyle = 'rgba(30,84,10,.60)'; ctx.fillRect(0,0,WORLD.w,WORLD.h);
+  /* 2 — drifting fog blobs, clipped to the gas side of the wall. Culled to
+     blobs that touch the gas region and the camera view. */
+  for (const b of GAS_BLOBS){
+    const bx = b.x + Math.sin(t*b.sp + b.ph)*38;
+    const by = b.y + Math.cos(t*b.sp*0.83 + b.ph*1.7)*30;
+    const dx = bx - zone.x, dy = by - zone.y, rr = zone.r - b.r;
+    if (rr > 0 && dx*dx + dy*dy < rr*rr) continue;            /* fully inside the circle */
+    if (bx + b.r < cam.x || bx - b.r > cam.x + VW ||
+        by + b.r < cam.y || by - b.r > cam.y + VH) continue;  /* off-screen */
+    ctx.drawImage(gasSprite(GAS_TINTS[b.tint]), bx - b.r, by - b.r, b.r*2, b.r*2);
+  }
   ctx.restore();
-  ctx.strokeStyle = '#9be15d'; ctx.lineWidth = 4;
+  /* 3 — the wall itself: wide soft halo + mid band + bright pulsing core,
+     replacing the single 4px line that vanished into the terrain. */
+  ctx.strokeStyle = 'rgba(126,226,58,.10)'; ctx.lineWidth = 30;
+  ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.r, 0, TAU); ctx.stroke();
+  ctx.strokeStyle = 'rgba(144,238,66,.24)'; ctx.lineWidth = 13;
+  ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.r, 0, TAU); ctx.stroke();
+  ctx.strokeStyle = `rgba(196,255,102,${(0.72 + 0.28*Math.sin(t*3)).toFixed(3)})`;
+  ctx.lineWidth = 4.5;
   ctx.beginPath(); ctx.arc(zone.x, zone.y, zone.r, 0, TAU); ctx.stroke();
   if (zone.phase === 'shrink'){
     ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 2;
@@ -981,7 +1025,7 @@ function render(t){
   const shy = shake > 0.1 ? rand(-shake, shake) : 0;
   ctx.save(); ctx.translate(-cam.x + shx, -cam.y + shy);
   ctx.drawImage(staticLayer, 0, 0);
-  drawPickups(t); drawZone();
+  drawPickups(t); drawZone(t);
   for (const b of bullets){   /* tracer tail + bright core */
     ctx.globalAlpha = 0.5; ctx.strokeStyle = b.color; ctx.lineWidth = b.r;
     ctx.lineCap = 'round';
