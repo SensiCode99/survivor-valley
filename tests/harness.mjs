@@ -197,6 +197,7 @@ for (const kind of ['fists', 'shotgun', 'rifle', 'pistol', 'machete']){
     for (const f of G.fighters) if (!f.isPlayer) f.alive = false;   // isolate: nobody shoots the test subject
     const p = G.player;
     p.x = px; p.y = py; p.weapon = kind;
+    p.ammo = G.WEAPONS[kind].mag || 0; p.reloadT = 0;   /* direct equip loads the tube, like a pickup does */
     G.render(0);                                   // settle the camera
     G.mouse.x = 900; G.mouse.y = 150; G.mouse.down = false;
     const x0 = p.x;
@@ -274,6 +275,58 @@ section('marathon — one match through all six gas stages');
   check('marathon reaches the final gas stage or a finish',
     r.stage >= 5 || r.state === 'over', JSON.stringify(r));
   check('marathon ends cleanly', r.state === 'over', JSON.stringify(r));
+}
+
+/* =====================================================================
+   6. Shotgun buff — 6-shell tube, shell-by-shell interruptible reload
+   ===================================================================== */
+section('shotgun — 6-shell tube, interruptible shell-by-shell reload');
+{
+  G.startGame();
+  for (const f of G.fighters) if (!f.isPlayer) f.alive = false;   // isolate
+  const p = G.player;
+  p.x = 1300; p.y = 600; p.weapon = 'shotgun';
+  p.ammo = G.WEAPONS.shotgun.mag; p.reloadT = 0; p.cooldown = 0;
+  G.pickups.length = 0;                       // nothing to swap with mid-test
+  for (const k of Object.keys(G.keys)) G.keys[k] = false;
+  G.mouse.down = false;                       // the driver matches leave the trigger held — release it
+  check('shotgun tube holds 6 shells', G.WEAPONS.shotgun.mag === 6, 'mag=' + G.WEAPONS.shotgun.mag);
+  check('shotgun cycle is buffed under the old 0.85s', G.WEAPONS.shotgun.rate < 0.85 && G.WEAPONS.shotgun.rate > 0,
+    'rate=' + G.WEAPONS.shotgun.rate);
+  /* six shots empty the tube; further trigger pulls cannot fire */
+  let shots = 0;
+  for (let i = 0; i < 8; i++){
+    p.cooldown = 0;
+    const before = G.bullets.length;
+    G.attack(p);
+    if (G.bullets.length > before) shots++;
+    G.bullets.length = 0;
+  }
+  check('exactly 6 shots from a full tube', shots === 6 && p.ammo === 0, `shots=${shots} ammo=${p.ammo}`);
+  check('empty tube starts the reload on its own', p.reloadT > 0, 'reloadT=' + p.reloadT);
+  /* shells land one at a time */
+  sim(G.WEAPONS.shotgun.shellTime + 0.05);
+  check('one shell loaded after one shell-time', p.ammo === 1, 'ammo=' + p.ammo);
+  sim(G.WEAPONS.shotgun.shellTime + 0.05);
+  check('second shell follows — per-shell, not all-at-once', p.ammo === 2, 'ammo=' + p.ammo);
+  /* firing mid-reload cancels it and spends a loaded shell */
+  p.cooldown = 0;
+  const b0 = G.bullets.length;
+  G.attack(p);
+  check('firing mid-reload shoots what is loaded', G.bullets.length > b0 && p.ammo === 1,
+    `bullets=${G.bullets.length} ammo=${p.ammo}`);
+  check('firing cancels the reload in progress', p.reloadT === 0, 'reloadT=' + p.reloadT);
+  /* left alone after the last shell, the tube refills completely and stops */
+  p.cooldown = 0;
+  G.attack(p);
+  sim(G.WEAPONS.shotgun.shellTime * 8);
+  check('tube refills to full and stops', p.ammo === 6 && p.reloadT === 0, `ammo=${p.ammo} reloadT=${p.reloadT}`);
+  /* a bot lives by the same rules */
+  const bot = G.fighters[1];
+  bot.alive = true; bot.weapon = 'shotgun'; bot.ammo = 0; bot.reloadT = 0; bot.cooldown = 0;
+  G.attack(bot);
+  check('bot with an empty tube reloads instead of firing', bot.reloadT > 0 && G.bullets.length === 0,
+    `reloadT=${bot.reloadT} bullets=${G.bullets.length}`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
