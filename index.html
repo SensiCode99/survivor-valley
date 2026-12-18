@@ -105,7 +105,7 @@
        the <b>Hunting Rifle</b> hits hard from far away, the <b>Pistol</b> is fast and sneaky, and the
        <b>Machete</b> settles arguments up close. When the toxic <b>gas</b> circle
        shrinks, be inside it — outside, the gas eats your health fast.</p>
-    <p><b>Desktop:</b> WASD/arrows move · mouse aim · click attack · Shift/Space dash<br>
+    <p><b>Desktop:</b> WASD/arrows move · mouse aim · click attack · Shift/Space dash · R reload (shotgun)<br>
        <b>Mobile:</b> left stick move · right stick aim · FIRE! to attack · DASH button</p>
     <button class="btn" id="startBtn">DROP INTO THE VALLEY</button>
   </div>
@@ -222,7 +222,7 @@ function lineBlocked(x1,y1,x2,y2){
 /* ---------------- Weapons ---------------- */
 const WEAPONS = {
   fists:  { name:'Fists',         dmg:8,  rate:0.32, range:46,  speed:0,    pellets:1, spread:0,    melee:true,  color:'#f5e6c8' },
-  shotgun:{ name:'Shotgun',       dmg:9,  rate:0.85, range:330, speed:560,  pellets:6, spread:0.42,  melee:false, color:'#ffd75e' },
+  shotgun:{ name:'Shotgun',       dmg:9,  rate:0.62, range:330, speed:560,  pellets:6, spread:0.42,  melee:false, color:'#ffd75e', mag:6, shellTime:0.4 },
   rifle:  { name:'Hunting Rifle', dmg:34, rate:0.95, range:640, speed:820,  pellets:1, spread:0.02,  melee:false, color:'#7ee8fa' },
   pistol: { name:'Pistol',        dmg:6,  rate:0.16, range:430, speed:760,  pellets:1, spread:0.05,  melee:false, color:'#c0c8ff' },
   machete:{ name:'Machete',       dmg:26, rate:0.5,  range:58,  speed:0,    pellets:1, spread:0,     melee:true,  color:'#e08a4c' },
@@ -280,7 +280,7 @@ function makeFighter(name, isPlayer, i){
   const hues = [12,35,90,160,200,265,300,330,50,120,185,230];
   return { name, isPlayer, x:p.x, y:p.y, r:17, hp:100, maxhp:100, alive:true,
     angle: rand(0,TAU), moveAng: rand(0,TAU), speed: isPlayer?235:rand(185,225),
-    weapon:'fists', cooldown:0, grabCd:0, dashCd:0, dashT:0, vx:0, vy:0,
+    weapon:'fists', cooldown:0, ammo:0, reloadT:0, grabCd:0, dashCd:0, dashT:0, vx:0, vy:0,
     color:`hsl(${hues[i%hues.length]},65%,55%)`, hat:`hsl(${(hues[i%hues.length]+40)%360},70%,35%)`,
     /* bot brain */
     state:'loot', target:null, tx:p.x, ty:p.y, think:rand(0,0.4), stuck:0, lx:p.x, ly:p.y };
@@ -312,9 +312,31 @@ function resetGame(){
 }
 
 /* ---------------- Combat ---------------- */
+/* Magazine weapons (the shotgun): a 6-shell tube topped up ONE shell at a
+   time. Pulling the trigger mid-reload cancels the reload and fires whatever
+   is loaded — the tube is never a lockout. Every other gun stays unlimited. */
+function startReload(f){
+  const w = WEAPONS[f.weapon];
+  if (w.mag && f.reloadT <= 0 && f.ammo < w.mag) f.reloadT = w.shellTime;
+}
+function tickReload(f, dt){
+  const w = WEAPONS[f.weapon];
+  if (!w.mag || f.reloadT <= 0) return;
+  f.reloadT -= dt;
+  if (f.reloadT <= 0){
+    f.ammo = Math.min(w.mag, f.ammo + 1);
+    f.reloadT = f.ammo < w.mag ? w.shellTime : 0;
+    if (f.isPlayer) updateHUD();
+  }
+}
 function attack(f){
   const w = WEAPONS[f.weapon];
   if (f.cooldown > 0) return;
+  if (w.mag){
+    if (f.ammo <= 0){ startReload(f); return; }   /* dry tube: a trigger pull starts the reload */
+    f.reloadT = 0;                                /* firing interrupts the reload — shoot what's loaded */
+    f.ammo--;
+  }
   f.cooldown = w.rate;
   if (w.melee){
     f.swingT = 0.18;
@@ -342,6 +364,8 @@ function attack(f){
     if (f.isPlayer && f.weapon === 'shotgun') addShake(1.6);
     if (f.isPlayer && f.weapon === 'rifle') addShake(1.1);
   }
+  if (w.mag && f.ammo <= 0) startReload(f);       /* sixth shell spent: the tube starts topping up */
+  if (f.isPlayer && w.mag) updateHUD();
   sfx.shoot(f);
 }
 function hurt(victim, dmg, attacker){
@@ -403,7 +427,10 @@ function updateHUD(){
   $('killCt').textContent = kills;
   if (player){
     $('wname').textContent = WEAPONS[player.weapon].name;
-    $('wammo').textContent = WEAPONS[player.weapon].melee ? 'melee — get close!' : 'unlimited ammo';
+    const pw = WEAPONS[player.weapon];
+    $('wammo').textContent = pw.melee ? 'melee — get close!'
+      : pw.mag ? `${player.ammo} / ${pw.mag} shells` + (player.reloadT > 0 ? ' — reloading…' : '')
+      : 'unlimited ammo';
     $('hpbar').style.width = clamp(player.hp,0,100) + '%';
     $('hpbar').style.background = player.hp>50 ? 'linear-gradient(90deg,#37d67a,#a8e063)'
       : player.hp>25 ? 'linear-gradient(90deg,#e0a92e,#ffd75e)' : 'linear-gradient(90deg,#c0392b,#ff6b6b)';
@@ -723,6 +750,7 @@ function updatePlayer(dt){
   if (Math.hypot(touch.move.x, touch.move.y) > 0.15){ mx = touch.move.x; my = touch.move.y; }
   const dashKey = keys['shift'] || keys[' '];
   if (dashKey) tryDash(p);
+  if (keys['r']) startReload(p);   /* top the tube up early — firing still interrupts it */
   if (p.dashT > 0){
     p.dashT -= dt;
     const m = Math.hypot(mx,my);
@@ -768,6 +796,7 @@ function updatePickups(dt){
           /* swap: drop the old weapon where we stand, un-grabbable for a moment */
           if (f.weapon !== 'fists') pickups.push({ x:f.x+rand(-14,14), y:f.y+rand(-14,14), kind:f.weapon, bob:0, armT:1.0, lastDropper:f });
           f.weapon = p.kind; f.grabCd = 0.75;
+          f.ammo = WEAPONS[p.kind].mag || 0; f.reloadT = 0;   /* a picked-up gun comes loaded */
           if (f.isPlayer){
             const fl = obtain(floaterPool, floaters);
             fl.x = f.x; fl.y = f.y-30; fl.txt = WEAPONS[p.kind].name.toUpperCase()+'!';
@@ -1101,6 +1130,7 @@ function step(dt){
   for (const f of fighters){
     if (!f.alive) continue;
     f.cooldown = Math.max(0, f.cooldown - dt);
+    tickReload(f, dt);
     f.grabCd = Math.max(0, (f.grabCd||0) - dt);
     f.dashCd = Math.max(0, f.dashCd - dt);
     f.flashT = Math.max(0, (f.flashT||0) - dt);
