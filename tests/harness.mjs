@@ -11,6 +11,8 @@
      3. Per-weapon aim/move regression (issue #4 — shotgun breaks mouse)
      4. Three full driver matches (scripted player vs 23 bots)
      5. One marathon match through all six gas stages
+     6. Shotgun buff — 6-shell tube, interruptible shell-by-shell reload
+     7. Stats tracker — end-of-match board submission (mocked transport)
 
    A test-only export hook is appended to the evaluated source so the
    harness can reach the game's internal state; the shipped index.html
@@ -87,8 +89,11 @@ const hook = `
   get floaters(){ return floaters; }, get spawnT(){ return spawnT; },
   get gameState(){ return gameState; }, get zone(){ return zone; },
   get zoneStage(){ return zoneStage; }, get placement(){ return placement; },
+  set placement(v){ placement = v; },
+  get kills(){ return kills; }, set kills(v){ kills = v; },
   cam, keys, mouse, WEAPONS, SPAWN_GRACE,
-  resetGame, startGame, step, render, updatePlayer, updatePickups, botThink, attack
+  resetGame, startGame, step, render, updatePlayer, updatePickups, botThink, attack,
+  endGame
 };`;
 vm.runInContext(m[1] + hook, sandbox, { filename: 'survivor-valley.js' });
 const G = sandbox.__game;
@@ -328,6 +333,145 @@ section('shotgun — 6-shell tube, interruptible shell-by-shell reload');
   check('bot with an empty tube reloads instead of firing', bot.reloadT > 0 && G.bullets.length === 0,
     `reloadT=${bot.reloadT} bullets=${G.bullets.length}`);
 }
+
+/* =====================================================================
+   7. Stats tracker — end-of-match board submission (mocked transport)
+   ===================================================================== */
+section('stats tracker — end-of-match board submission');
+const trkReports = [];   /* every /report payload, parsed, in order */
+let trkStatsData = { games: {}, boards: { 'survivor-valley': [] }, members: 1 };
+let trkOffline = false;
+sandbox.Blob = class { constructor(parts){ this.__parts = parts; } };
+sandbox.navigator = { sendBeacon(url, blob){
+  if (trkOffline) throw new Error('offline');
+  try { trkReports.push(JSON.parse(blob.__parts.join(''))); } catch(e) {}
+  return true;
+} };
+sandbox.fetch = (url, opts) => {
+  if (trkOffline) return Promise.reject(new Error('offline'));
+  const u = String(url);
+  if (u.endsWith('/stats')) return Promise.resolve({ ok: true, json: () => Promise.resolve(trkStatsData) });
+  if (u.endsWith('/register')) return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, name: 'ACE', memberNo: 42 }) });
+  if (u.endsWith('/report')){
+    try { trkReports.push(JSON.parse(opts.body)); } catch(e) {}
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, rank: 1 }) });
+  }
+  return Promise.reject(new Error('unexpected url ' + u));
+};
+/* The base document stub cannot host the initials overlay (its elements
+   have no children), so give it a tiny real element tree for this section.
+   Canvas creation keeps the original stub — the game bakes sprites with it. */
+let trkOverlayEl = null;
+function makeRichEl(tag){
+  const el = { tagName: (tag || 'div').toUpperCase(), children: [], style: {}, textContent: '',
+    innerHTML: '', value: '', disabled: false, parentNode: null, id: '',
+    classList: { add(){}, remove(){} },
+    setAttribute(k, v){ if (k === 'id') this.id = v; },
+    appendChild(c){ c.parentNode = el; el.children.push(c); return c; },
+    removeChild(c){ const i = el.children.indexOf(c); if (i >= 0) el.children.splice(i, 1); c.parentNode = null; return c; },
+    addEventListener(){}, focus(){},
+    getBoundingClientRect: () => ({ left:0, top:0, width:100, height:100 }) };
+  return el;
+}
+const origCreateElement = documentStub.createElement;
+documentStub.createElement = (tag) => tag === 'canvas' ? origCreateElement(tag) : makeRichEl(tag);
+documentStub.body.appendChild = (el) => { el.parentNode = documentStub.body; if (el.id === 'trkOverlay') trkOverlayEl = el; return el; };
+documentStub.body.removeChild = (el) => { el.parentNode = null; if (trkOverlayEl === el) trkOverlayEl = null; return el; };
+const origGetElementById = documentStub.getElementById;
+documentStub.getElementById = (id) => id === 'trkOverlay' ? trkOverlayEl : origGetElementById(id);
+
+const trkFlushAsync = () => new Promise(r => setTimeout(r, 5));
+await (async () => {
+  const scoreReports = () => trkReports.filter(r => typeof r.score === 'number');
+  const boardPosts = () => trkReports.filter(r => r.board);
+  const playReports = () => trkReports.filter(r => r.play === 1);
+  function saveOverlayAs(name){
+    const row = trkOverlayEl.children[1];
+    row.children[0].value = name;
+    row.children[1].onclick();
+  }
+
+  /* --- a win: play report, placement-first score, initials, board post --- */
+  trkReports.length = 0;
+  G.startGame();
+  check('match start reports a play for survivor-valley',
+    playReports().length === 1 && playReports()[0].game === 'survivor-valley',
+    JSON.stringify(trkReports));
+  G.kills = 5;
+  G.endGame(true);
+  check('win lands placement #1', G.placement === 1, 'placement=' + G.placement);
+  check('win score report is 1000 + 23*25 + 5*50 = 1825, labelled "#1 · 5 kills"',
+    scoreReports().length === 1 && scoreReports()[0].game === 'survivor-valley' &&
+    scoreReports()[0].score === 1825 && scoreReports()[0].bestLabel === '#1 · 5 kills',
+    JSON.stringify(scoreReports()));
+  await trkFlushAsync(); await trkFlushAsync();
+  check('a qualifying win opens the initials overlay', !!trkOverlayEl);
+  if (trkOverlayEl){
+    saveOverlayAs(' rich!! ');
+    await trkFlushAsync(); await trkFlushAsync();
+    const posts = boardPosts();
+    check('board post is {game, board:{name, score, label}} with the name normalised',
+      posts.length === 1 && posts[0].game === 'survivor-valley' &&
+      posts[0].board.name === 'RICH' && posts[0].board.score === 1825 &&
+      posts[0].board.label === '#1 · 5 kills',
+      JSON.stringify(posts));
+  }
+  /* --- exactly once: re-ending a finished match submits nothing new --- */
+  const settledCount = trkReports.length;
+  G.endGame(true); G.endGame(false);
+  await trkFlushAsync();
+  check('re-ending a finished match submits nothing twice',
+    trkReports.length === settledCount && boardPosts().length === 1,
+    `reports ${settledCount} -> ${trkReports.length}`);
+
+  /* --- a mid-pack death: its own score, its own board post --- */
+  if (trkOverlayEl) documentStub.body.removeChild(trkOverlayEl);   /* the win overlay lingers until its 4.2s timeout */
+  trkReports.length = 0;
+  G.startGame();
+  G.kills = 3; G.placement = 7;
+  G.endGame(false);
+  check('death score report is 0 + 17*25 + 3*50 = 575, labelled "#7 · 3 kills"',
+    scoreReports().length === 1 && scoreReports()[0].score === 575 &&
+    scoreReports()[0].bestLabel === '#7 · 3 kills',
+    JSON.stringify(scoreReports()));
+  await trkFlushAsync(); await trkFlushAsync();
+  check('a qualifying death opens the initials overlay', !!trkOverlayEl);
+  if (trkOverlayEl){
+    saveOverlayAs('val');
+    await trkFlushAsync(); await trkFlushAsync();
+    const posts = boardPosts();
+    check('death board post matches the death score',
+      posts.length === 1 && posts[0].board.name === 'VAL' && posts[0].board.score === 575 &&
+      posts[0].board.label === '#7 · 3 kills',
+      JSON.stringify(posts));
+  }
+
+  /* --- a score that cannot crack a full board gets no prompt --- */
+  if (trkOverlayEl) documentStub.body.removeChild(trkOverlayEl);
+  trkReports.length = 0;
+  trkStatsData = { games: {}, members: 1, boards: { 'survivor-valley':
+    Array.from({ length: 10 }, (_, i) => ({ name: 'PRO', score: 2000 - i * 10, label: '#1 · 9 kills', ts: 0 })) } };
+  G.startGame();
+  G.kills = 0; G.placement = 20;
+  G.endGame(false);
+  await trkFlushAsync(); await trkFlushAsync();
+  check('a non-qualifying score is reported but never prompts for initials',
+    scoreReports().length === 1 && !trkOverlayEl && boardPosts().length === 0,
+    JSON.stringify(trkReports));
+  trkStatsData = { games: {}, boards: { 'survivor-valley': [] }, members: 1 };
+
+  /* --- offline / failing transport: the end of the match still lands --- */
+  trkOffline = true;
+  let threw = false;
+  try {
+    G.startGame();
+    G.kills = 2; G.placement = 9;
+    G.endGame(false);
+    await trkFlushAsync(); await trkFlushAsync();
+  } catch(e){ threw = true; }
+  check('a dead tracker never breaks the end of a match', !threw && G.gameState === 'over');
+  trkOffline = false;
+})();
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
