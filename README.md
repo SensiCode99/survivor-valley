@@ -47,6 +47,8 @@ No downloads, no accounts, no ads. Desktop or phone.
 | Aim | Mouse — you aim at the point in the world under your cursor | Right virtual joystick (when you're not aiming, you face the way you move) |
 | Attack / use weapon | Left mouse click (hold to keep firing) | **FIRE!** button, or push the aim stick all the way |
 | Dash | `Shift` or `Space` | **DASH** button |
+| Pause | `P` or `Esc` | ⏸ button in the HUD |
+| Mute | `M` | 🔊 button in the HUD (remembered between visits) |
 | Pick up loot / bandage | Walk over it | Walk over it |
 | Restart | Click **DROP AGAIN (RESTART)** | Tap **DROP AGAIN (RESTART)** |
 

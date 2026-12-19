@@ -13,6 +13,7 @@
      5. One marathon match through all six gas stages
      6. Shotgun buff — 6-shell tube, interruptible shell-by-shell reload
      7. Stats tracker — end-of-match board submission (mocked transport)
+     8. Mute + pause — master-gain toggle, persistence, frozen match (issue #10)
 
    A test-only export hook is appended to the evaluated source so the
    harness can reach the game's internal state; the shipped index.html
@@ -91,9 +92,10 @@ const hook = `
   get zoneStage(){ return zoneStage; }, get placement(){ return placement; },
   set placement(v){ placement = v; },
   get kills(){ return kills; }, set kills(v){ kills = v; },
-  cam, keys, mouse, WEAPONS, SPAWN_GRACE,
+  get paused(){ return paused; }, get pStats(){ return pStats; },
+  cam, keys, mouse, WEAPONS, SPAWN_GRACE, sfx,
   resetGame, startGame, step, render, updatePlayer, updatePickups, botThink, attack,
-  endGame
+  endGame, loop, togglePause, setPaused
 };`;
 vm.runInContext(m[1] + hook, sandbox, { filename: 'survivor-valley.js' });
 const G = sandbox.__game;
@@ -471,6 +473,121 @@ await (async () => {
   } catch(e){ threw = true; }
   check('a dead tracker never breaks the end of a match', !threw && G.gameState === 'over');
   trkOffline = false;
+})();
+
+/* =====================================================================
+   8. Mute + pause — the flagship's missing basics (issue #10)
+   ===================================================================== */
+section('mute + pause — master gain toggle and a frozen match (issue #10)');
+/* A fake WebAudio the sfx engine can actually build on: every gain it
+   creates is recorded, so the master's level is directly observable. */
+class FakeGainNode {
+  constructor(){ this.gain = { value: 0,
+    setValueAtTime(v){ this.value = v; },
+    setTargetAtTime(v){ this.value = v; },
+    exponentialRampToValueAtTime(v){ this.value = v; } }; }
+  connect(){}
+}
+class FakeAudioContext {
+  constructor(){ this.state = 'running'; this.currentTime = 0; this.sampleRate = 44100;
+    this.destination = {}; this.gains = []; FakeAudioContext.instances.push(this); }
+  createGain(){ const g = new FakeGainNode(); this.gains.push(g); return g; }
+  createBuffer(ch, len){ return { getChannelData: () => new Float32Array(Math.min(len, 22050)) }; }
+  createOscillator(){ return { type: '', frequency: { setValueAtTime(){}, exponentialRampToValueAtTime(){} },
+    connect(){}, start(){}, stop(){} }; }
+  createBufferSource(){ return { buffer: null, loop: false, playbackRate: { value: 1 },
+    connect(){}, start(){}, stop(){} }; }
+  createBiquadFilter(){ return { type: '', frequency: { value: 0 }, Q: { value: 0 }, connect(){} }; }
+  createStereoPanner(){ return { pan: { value: 0 }, connect(){} }; }
+  resume(){ this.state = 'running'; return Promise.resolve(); }
+}
+FakeAudioContext.instances = [];
+sandbox.AudioContext = FakeAudioContext;
+/* a localStorage that actually remembers, so persistence is observable */
+const lsStore = {};
+sandbox.localStorage = {
+  getItem: k => (Object.prototype.hasOwnProperty.call(lsStore, k) ? lsStore[k] : null),
+  setItem: (k, v) => { lsStore[k] = String(v); }
+};
+/* a pause overlay element whose classes can be inspected */
+const pauseClasses = new Set(['hidden']);
+elCache.set('pauseScreen', { classList: {
+    add(c){ pauseClasses.add(c); }, remove(c){ pauseClasses.delete(c); } },
+  style: {}, textContent: '', innerHTML: '', addEventListener(){},
+  getBoundingClientRect: () => ({ left:0, top:0, width:100, height:100 }) });
+
+await (async () => {
+  /* --- pause is a no-op outside a live match --- */
+  check('togglePause with no match running changes nothing',
+    G.gameState !== 'playing' && (G.togglePause(), G.paused === false));
+
+  /* --- mute: the master gain follows the toggle, the choice persists --- */
+  check('game starts unmuted', G.sfx.muted() === false);
+  G.startGame();   /* the start gesture is what builds the audio context */
+  const ac = FakeAudioContext.instances[FakeAudioContext.instances.length - 1];
+  check('starting a match builds the audio context and its master gain', !!ac && ac.gains.length >= 1);
+  const master = ac ? ac.gains[0] : null;
+  check('master gain sits at the house level (0.42) while unmuted',
+    !!master && master.gain.value === 0.42, master ? 'gain=' + master.gain.value : 'no master');
+  G.sfx.setMuted(true);
+  check('muting drops the master gain to 0',
+    !!master && master.gain.value === 0 && G.sfx.muted() === true,
+    master ? 'gain=' + master.gain.value : 'no master');
+  check('the mute choice is persisted', lsStore['sv_muted'] === '1', JSON.stringify(lsStore));
+  G.sfx.toggleMuted();
+  check('unmuting restores the master gain',
+    !!master && master.gain.value === 0.42 && G.sfx.muted() === false,
+    master ? 'gain=' + master.gain.value : 'no master');
+  check('the unmute is persisted too', lsStore['sv_muted'] === '0', JSON.stringify(lsStore));
+
+  /* --- a fresh boot with the setting saved starts muted --- */
+  {
+    const sb2 = {
+      console, setTimeout, clearTimeout,
+      performance: sandbox.performance,
+      localStorage: { getItem: k => (k === 'sv_muted' ? '1' : null), setItem(){} },
+      document: documentStub,
+      addEventListener(){},
+      innerWidth: 1280, innerHeight: 800,
+      AudioContext: FakeAudioContext, webkitAudioContext: undefined,
+      requestAnimationFrame: () => 0,
+      Math: sandbox.Math
+    };
+    sb2.window = sb2;
+    vm.createContext(sb2);
+    vm.runInContext(m[1] + ';globalThis.__sfx = sfx;', sb2, { filename: 'survivor-valley-boot.js' });
+    sb2.__sfx.unlock();
+    const ac2 = FakeAudioContext.instances[FakeAudioContext.instances.length - 1];
+    check('a fresh page load with sv_muted saved starts muted',
+      sb2.__sfx.muted() === true && !!ac2 && ac2.gains[0].gain.value === 0,
+      ac2 ? 'gain=' + ac2.gains[0].gain.value : 'no ctx');
+  }
+
+  /* --- pause: the whole simulation holds still --- */
+  const snap = () => JSON.stringify({ px: G.player.x, py: G.player.y,
+    bx: G.fighters[1].x, by: G.fighters[1].y, zt: G.zone.timer, pt: G.pStats.time });
+  G.loop(1000); G.loop(1100);            /* a tenth of a second of real play, through the actual loop */
+  const before = snap();
+  G.togglePause();
+  check('pausing flags the pause and shows the overlay',
+    G.paused === true && !pauseClasses.has('hidden'));
+  G.loop(2000); G.loop(3500); G.loop(9000);
+  check('a paused match does not move — player, bots, gas timer, play clock all frozen',
+    snap() === before, `before=${before} after=${snap()}`);
+  G.togglePause();
+  check('resuming clears the pause and hides the overlay',
+    G.paused === false && pauseClasses.has('hidden'));
+  G.loop(9100);
+  check('a resumed match runs again', snap() !== before);
+
+  /* --- reporting survives a pause: the end still lands exactly once --- */
+  const scoreCount = () => trkReports.filter(r => typeof r.score === 'number').length;
+  const sc0 = scoreCount();
+  G.togglePause(); G.togglePause();      /* pause and resume right before the end */
+  G.endGame(true);
+  check('a match ended after pausing still reports its score exactly once',
+    scoreCount() === sc0 + 1, `scores ${sc0} -> ${scoreCount()}`);
+  check('pause stays off once the match is over', G.paused === false);
 })();
 
 console.log(`\n${passed} passed, ${failed} failed`);
