@@ -84,7 +84,7 @@
   <div id="hud" class="hidden">
     <div class="panel" id="stats">Alive: <b id="aliveCt">24</b> &nbsp; Kills: <b id="killCt">0</b></div>
     <div class="panel" id="zoneMsg"><span class="big">THE GAS</span><br><span id="zoneSub">Dropped into the valley. Loot up!</span></div>
-    <div class="panel" id="weaponBox">Weapon<br><span class="wname" id="wname">Fists</span><br><span id="wammo"></span><br><button class="hbtn" id="muteBtn" title="Mute (M)">🔊</button></div>
+    <div class="panel" id="weaponBox">Weapon<br><span class="wname" id="wname">Fists</span><br><span id="wammo"></span><br><button class="hbtn" id="muteBtn" title="Mute (M)">🔊</button> <button class="hbtn" id="pauseBtn" title="Pause (P)">⏸</button></div>
   </div>
   <div id="killfeed"></div>
   <div id="banner"></div>
@@ -92,7 +92,7 @@
     <div id="hpbarOuter"><div id="hpbar"></div></div>
     <div id="hptext">100 HP</div>
   </div>
-  <div id="help" class="hidden">WASD / Arrows — move &nbsp;•&nbsp; Mouse — aim &nbsp;•&nbsp; Click — attack<br>Shift / Space — dash &nbsp;•&nbsp; Walk over glowing loot to grab it &nbsp;•&nbsp; Stay inside the circle — the gas kills!<br>M — mute</div>
+  <div id="help" class="hidden">WASD / Arrows — move &nbsp;•&nbsp; Mouse — aim &nbsp;•&nbsp; Click — attack<br>Shift / Space — dash &nbsp;•&nbsp; Walk over glowing loot to grab it &nbsp;•&nbsp; Stay inside the circle — the gas kills!<br>P / Esc — pause &nbsp;•&nbsp; M — mute</div>
 
   <div id="touchUI" class="hidden">
     <div id="stick"><div id="stickKnob"></div></div>
@@ -109,7 +109,7 @@
        the <b>Hunting Rifle</b> hits hard from far away, the <b>Pistol</b> is fast and sneaky, and the
        <b>Machete</b> settles arguments up close. When the toxic <b>gas</b> circle
        shrinks, be inside it — outside, the gas eats your health fast.</p>
-    <p><b>Desktop:</b> WASD/arrows move · mouse aim · click attack · Shift/Space dash · R reload (shotgun) · M mute<br>
+    <p><b>Desktop:</b> WASD/arrows move · mouse aim · click attack · Shift/Space dash · R reload (shotgun) · P/Esc pause · M mute<br>
        <b>Mobile:</b> left stick move · right stick aim · FIRE! to attack · DASH button</p>
     <button class="btn" id="startBtn">DROP INTO THE VALLEY</button>
   </div>
@@ -123,6 +123,13 @@
     <div class="stat small" id="endStats"></div>
     <div class="stat small" id="endBest"></div>
     <button class="btn" id="againBtn">DROP AGAIN (RESTART)</button>
+  </div>
+
+  <!-- PAUSE -->
+  <div class="screen hidden" id="pauseScreen">
+    <h1>⏸ PAUSED</h1>
+    <h2>The gas holds its breath. So can you.</h2>
+    <button class="btn" id="resumeBtn">▶ BACK TO THE FIGHT</button>
   </div>
 </div>
 
@@ -727,8 +734,10 @@ const keys = {};
 let mouse = { x: VW/2, y: VH/3, down:false };
 window.addEventListener('keydown', e=>{ keys[e.key.toLowerCase()] = true;
   if ([' ','arrowup','arrowdown','arrowleft','arrowright'].includes(e.key.toLowerCase())) e.preventDefault();
-  if (e.target && e.target.tagName === 'INPUT') return;   /* typing leaderboard initials: M is a name character there, not a shortcut */
-  if (e.key.toLowerCase() === 'm') sfx.toggleMuted(); });
+  if (e.target && e.target.tagName === 'INPUT') return;   /* typing leaderboard initials: M and P are name characters there, not shortcuts */
+  const k = e.key.toLowerCase();
+  if (k === 'm') sfx.toggleMuted();
+  if (k === 'p' || k === 'escape') togglePause(); });
 window.addEventListener('keyup',   e=>{ keys[e.key.toLowerCase()] = false; });
 canvas.addEventListener('mousemove', e=>{ mouse.x = e.clientX; mouse.y = e.clientY; });
 canvas.addEventListener('mousedown', e=>{ if (e.button===0) mouse.down = true; });
@@ -1184,6 +1193,7 @@ function loop(ts){
   const t = ts/1000;
   const frame = Math.min(0.1, t - (last || t)); last = t;
   if (gameState !== 'playing'){ if (player) render(t); return; }
+  if (paused){ render(t); return; }   /* frozen match: keep drawing the scene, never step the sim (last is already updated, so resume has no time debt) */
   shake = Math.max(0, shake - frame*30);
   hitmarkT = Math.max(0, hitmarkT - frame);
   acc += frame;
@@ -1347,6 +1357,24 @@ function svReportMatch(){
   trkGameOver(svBoardScore(), svBoardLabel());
 }
 
+/* ---------------- Pause ----------------
+   A real pause for a solo-vs-bots match: the loop keeps drawing the
+   frozen scene but never steps the simulation, so the bots, the gas
+   timer and the player all hold still — and the tracker's survived
+   seconds (ticked inside step) stop accruing too. Resuming picks the
+   match up exactly where it left off; match reporting is untouched. */
+let paused = false;
+function setPaused(p){
+  if (gameState !== 'playing') p = false;
+  paused = !!p;
+  if (paused) $('pauseScreen').classList.remove('hidden');
+  else $('pauseScreen').classList.add('hidden');
+  /* drop anything held so the player doesn't lurch on resume */
+  for (const k of Object.keys(keys)) keys[k] = false;
+  mouse.down = false; touch.fire = false;
+}
+function togglePause(){ if (gameState === 'playing') setPaused(!paused); }
+
 /* ---------------- Game flow ---------------- */
 function startGame(){
   sfx.unlock();   /* browsers only allow audio after a user gesture */
@@ -1355,6 +1383,7 @@ function startGame(){
   trkPlay();
   bannerEl.classList.remove('show');
   gameState = 'playing';
+  setPaused(false);
   $('startScreen').classList.add('hidden');
   $('endScreen').classList.add('hidden');
   $('hud').classList.remove('hidden');
@@ -1368,6 +1397,7 @@ function startGame(){
 function endGame(won){
   if (gameState === 'over') return;
   gameState = 'over'; endTime = performance.now();
+  setPaused(false);
   const alive = fighters.filter(f=>f.alive).length;
   if (won) placement = 1;
   $('endTitle').textContent = won ? '🏆 LAST ONE STANDING IN THE VALLEY' : '💀 DOWN IN THE VALLEY';
@@ -1396,6 +1426,8 @@ function endGame(won){
 $('startBtn').addEventListener('click', startGame);
 $('againBtn').addEventListener('click', startGame);
 $('muteBtn').addEventListener('click', ()=>{ sfx.unlock(); sfx.toggleMuted(); });
+$('pauseBtn').addEventListener('click', togglePause);
+$('resumeBtn').addEventListener('click', ()=> setPaused(false));
 sfx.paintBtn();
 
 /* Build a menu backdrop so the start screen isn't empty */
