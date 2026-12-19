@@ -28,6 +28,7 @@ No downloads, no accounts, no ads. Desktop or phone.
 - **Kill feed** (top-right) announcing every takedown and how it happened, plus kill banners and a **FINAL DUEL** callout when the valley narrows to two
 - **Minimap** (bottom-right) with the safe circle, the *next* circle, points of interest and every living survivor
 - **Game feel** — hitmarkers, bullet tracers, screen shake, a low-health heartbeat, and end-of-match stats: placement, kills, damage dealt and taken, accuracy and time survived
+- **Global leaderboard** — every finished match reports a placement-first score to the shared SensiCode99 tracker (a win banks a 1000 base, +25 per placement step above last place, +50 per survivor dropped); crack the Top 10 and you can sign the board with your name
 - **All sound synthesized live** — per-weapon gunshots with distance falloff and stereo pan, hit markers, kill confirms, gas warnings — zero audio files
 
 ## How to play
