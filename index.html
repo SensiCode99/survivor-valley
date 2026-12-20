@@ -1441,6 +1441,16 @@ function step(dt){
   spawnT = Math.max(0, spawnT - dt);
   updateZone(dt);
   updateEnv(dt);
+  /* storm gusts shove every survivor — player and bots alike, dash or
+     not. Applied before anyone moves or aims, so every action this step
+     starts from the position the weather actually left them in. */
+  if (envNow.storm > 0.02 && (envNow.gustX !== 0 || envNow.gustY !== 0)){
+    for (const f of fighters){
+      if (!f.alive) continue;
+      f.x += envNow.gustX * dt; f.y += envNow.gustY * dt;
+      collide(f);
+    }
+  }
   updatePlayer(dt);
   for (const f of fighters){
     if (!f.alive) continue;
@@ -1452,14 +1462,6 @@ function step(dt){
     f.swingT = Math.max(0, (f.swingT||0) - dt);
     f.muzzleT = Math.max(0, (f.muzzleT||0) - dt);
     if (!f.isPlayer) botThink(f, dt);
-  }
-  /* storm gusts shove every survivor — player and bots alike, dash or not */
-  if (envNow.storm > 0.02 && (envNow.gustX !== 0 || envNow.gustY !== 0)){
-    for (const f of fighters){
-      if (!f.alive) continue;
-      f.x += envNow.gustX * dt; f.y += envNow.gustY * dt;
-      collide(f);
-    }
   }
   updateBullets(dt); updatePickups(dt); updateFx(dt);
   if (player && player.alive){
