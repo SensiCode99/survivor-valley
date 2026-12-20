@@ -94,7 +94,7 @@
   <canvas id="game"></canvas>
 
   <div id="hud" class="hidden">
-    <div class="panel" id="stats">Alive: <b id="aliveCt">24</b> &nbsp; Kills: <b id="killCt">0</b></div>
+    <div class="panel" id="stats">Alive: <b id="aliveCt">24</b> &nbsp; Kills: <b id="killCt">0</b><br><span id="wxNow">☀️ Clear</span> · <span id="todNow">🌅 Dawn 06:24</span></div>
     <div class="panel" id="zoneMsg"><span class="big">THE GAS</span><br><span id="zoneSub">Dropped into the valley. Loot up!</span></div>
     <div class="panel" id="weaponBox">Weapon<br><span class="wname" id="wname">Fists</span><br><span id="wammo"></span><br><button class="hbtn" id="muteBtn" title="Mute (M)">🔊</button> <button class="hbtn" id="pauseBtn" title="Pause (P)">⏸</button></div>
   </div>
@@ -121,6 +121,9 @@
        the <b>Hunting Rifle</b> hits hard from far away, the <b>Pistol</b> is fast and sneaky, and the
        <b>Machete</b> settles arguments up close. When the toxic <b>gas</b> circle
        shrinks, be inside it — outside, the gas eats your health fast.</p>
+    <p>🌦 <b>The sky is part of the fight.</b> Every match rolls its own weather and opens at dawn:
+       fog shortens everyone's sightlines, rain swallows distant gunfire, storm gusts shove
+       survivors sideways — and the light slides toward dusk, then dark, as the match runs.</p>
     <p><b>Desktop:</b> WASD/arrows move · mouse aim · click attack · Shift/Space dash · R reload (shotgun) · P/Esc pause · M mute<br>
        <b>Mobile:</b> left stick move · right stick aim · FIRE! to attack · DASH button</p>
     <button class="btn" id="startBtn">DROP INTO THE VALLEY</button>
@@ -628,6 +631,11 @@ function updateHUD(){
     $('hpbar').style.background = player.hp>50 ? 'linear-gradient(90deg,#37d67a,#a8e063)'
       : player.hp>25 ? 'linear-gradient(90deg,#e0a92e,#ffd75e)' : 'linear-gradient(90deg,#c0392b,#ff6b6b)';
     $('hptext').textContent = Math.max(0,Math.ceil(player.hp)) + ' HP';
+  }
+  const wxEl = $('wxNow'), todEl = $('todNow');
+  if (wxEl && todEl){
+    wxEl.textContent = envNow.icon + ' ' + envNow.label;
+    todEl.textContent = todIcon(envNow.hour) + ' ' + todLabel(envNow.hour) + ' ' + clockStr(envNow.hour);
   }
 }
 
@@ -1292,6 +1300,61 @@ function drawZone(t){
     ctx.beginPath(); ctx.arc(zone.tx, zone.ty, zone.targetR, 0, TAU); ctx.stroke();
   }
 }
+/* Screen-space rain: a small recycled drop field, thinned on touch
+   devices so the weather never costs frames on a phone. */
+const rainDrops = [];
+for (let i=0;i<110;i++) rainDrops.push({ x:Math.random(), y:Math.random(), l:0.5+Math.random()*0.7, s:0.55+Math.random()*0.6 });
+let lastRenderT = 0;
+/* Weather & daylight overlay. The lit radius drawn around the player IS
+   the current sight range (weather vis × daylight), so what you can see
+   is exactly what the valley currently lets anyone see — bots included. */
+function drawEnvOverlay(t){
+  const dtR = Math.min(0.05, Math.max(0, t - lastRenderT)); lastRenderT = t;
+  if (!player) return;
+  const px = player.x - cam.x, py = player.y - cam.y;
+  const diag = Math.hypot(VW, VH);
+  const night = 1 - envNow.daylight;
+  if (night > 0.02){   /* flat night tint over everything */
+    ctx.fillStyle = `rgba(16,20,52,${(night*0.20).toFixed(3)})`;
+    ctx.fillRect(0,0,VW,VH);
+  }
+  if (envNow.fog > 0.02){   /* fog murk beyond the sight radius */
+    const vr = Math.max(170, diag*0.60*envNow.sight);
+    const g = ctx.createRadialGradient(px, py, vr*0.45, px, py, vr);
+    const a = envNow.fog * (0.34 + 0.30*envNow.daylight);
+    g.addColorStop(0, 'rgba(172,180,172,0)');
+    g.addColorStop(1, `rgba(172,180,172,${a.toFixed(3)})`);
+    ctx.fillStyle = g; ctx.fillRect(0,0,VW,VH);
+  }
+  if (night > 0.02 || envNow.sight < 0.98){   /* darkness past the light's reach */
+    const vr = Math.max(170, diag*0.60*envNow.sight);
+    const g = ctx.createRadialGradient(px, py, vr*0.5, px, py, vr);
+    const a = clamp(night*0.62 + (1 - envNow.sight)*0.25, 0, 0.72);
+    g.addColorStop(0, 'rgba(6,8,26,0)');
+    g.addColorStop(1, `rgba(6,8,26,${a.toFixed(3)})`);
+    ctx.fillStyle = g; ctx.fillRect(0,0,VW,VH);
+  }
+  if (envNow.rain > 0.03){   /* rain streaks, slanted by the gust wind */
+    const n = Math.floor(rainDrops.length * envNow.rain * (('ontouchstart' in window) ? 0.5 : 1));
+    const slant = clamp(envNow.gustX*0.004, -0.35, 0.35) + 0.08;
+    ctx.strokeStyle = 'rgba(174,194,224,.45)'; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i=0;i<n;i++){
+      const d = rainDrops[i];
+      d.y += d.s * (0.9 + envNow.storm*0.5) * dtR * 1.6;
+      d.x += slant * d.s * dtR * 1.6;
+      if (d.y > 1){ d.y = -0.03; d.x = Math.random(); }
+      if (d.x > 1) d.x -= 1; else if (d.x < 0) d.x += 1;
+      const x = d.x*VW, y = d.y*VH, len = 13*d.l*(1 + envNow.storm*0.4);
+      ctx.moveTo(x, y); ctx.lineTo(x - slant*len, y + len);
+    }
+    ctx.stroke();
+  }
+  if (envNow.flash > 0.01){   /* lightning washes the whole screen for a blink */
+    ctx.fillStyle = `rgba(235,240,255,${(envNow.flash*0.26).toFixed(3)})`;
+    ctx.fillRect(0,0,VW,VH);
+  }
+}
 function render(t){
   ctx.fillStyle = '#0e120a'; ctx.fillRect(0,0,VW,VH);
   cam.x = clamp(player.x - VW/2, 0, Math.max(0, WORLD.w - VW));
@@ -1347,6 +1410,7 @@ function render(t){
     vg.addColorStop(1, `rgba(160,10,10,${a.toFixed(3)})`);
     ctx.fillStyle = vg; ctx.fillRect(0,0,VW,VH);
   }
+  drawEnvOverlay(t);
   /* minimap */
   const mw = 118, mh = 86, mx0 = VW - mw - 10, my0 = VH - mh - 10;
   ctx.fillStyle = 'rgba(15,8,20,.8)'; ctx.fillRect(mx0, my0, mw, mh);
@@ -1361,6 +1425,8 @@ function render(t){
   ctx.fillStyle = 'rgba(245,230,200,.8)';   /* points of interest */
   for (const p of POIS) ctx.fillRect(mx0 + p[0]*sx - 1.5, my0 + p[1]*sy - 1.5, 3, 3);
   for (const f of fighters){ if (!f.alive) continue;
+    /* in fog or darkness, far-off survivors vanish from the map too */
+    if (!f.isPlayer && player && Math.hypot(f.x-player.x, f.y-player.y) > 460 * envNow.sight * 1.2) continue;
     ctx.fillStyle = f.isPlayer ? '#ffd75e' : '#ff6b6b';
     ctx.fillRect(mx0 + f.x*sx - (f.isPlayer?2.5:1.5), my0 + f.y*sy - (f.isPlayer?2.5:1.5), f.isPlayer?5:3, f.isPlayer?5:3); }
 }
