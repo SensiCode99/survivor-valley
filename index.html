@@ -94,7 +94,7 @@
   <canvas id="game"></canvas>
 
   <div id="hud" class="hidden">
-    <div class="panel" id="stats">Alive: <b id="aliveCt">24</b> &nbsp; Kills: <b id="killCt">0</b></div>
+    <div class="panel" id="stats">Alive: <b id="aliveCt">24</b> &nbsp; Kills: <b id="killCt">0</b><br><span id="wxNow">☀️ Clear</span> · <span id="todNow">🌅 Dawn 06:24</span></div>
     <div class="panel" id="zoneMsg"><span class="big">THE GAS</span><br><span id="zoneSub">Dropped into the valley. Loot up!</span></div>
     <div class="panel" id="weaponBox">Weapon<br><span class="wname" id="wname">Fists</span><br><span id="wammo"></span><br><button class="hbtn" id="muteBtn" title="Mute (M)">🔊</button> <button class="hbtn" id="pauseBtn" title="Pause (P)">⏸</button></div>
   </div>
@@ -121,6 +121,9 @@
        the <b>Hunting Rifle</b> hits hard from far away, the <b>Pistol</b> is fast and sneaky, and the
        <b>Machete</b> settles arguments up close. When the toxic <b>gas</b> circle
        shrinks, be inside it — outside, the gas eats your health fast.</p>
+    <p>🌦 <b>The sky is part of the fight.</b> Every match rolls its own weather and opens at dawn:
+       fog shortens everyone's sightlines, rain swallows distant gunfire, storm gusts shove
+       survivors sideways — and the light slides toward dusk, then dark, as the match runs.</p>
     <p><b>Desktop:</b> WASD/arrows move · mouse aim · click attack · Shift/Space dash · R reload (shotgun) · P/Esc pause · M mute<br>
        <b>Mobile:</b> left stick move · right stick aim · FIRE! to attack · DASH button</p>
     <button class="btn" id="startBtn">DROP INTO THE VALLEY</button>
@@ -287,6 +290,168 @@ const ZONE_STAGES = [   // radius, wait-before, shrink-time, damage/sec outside
 ];
 let zoneStage = 0;
 
+/* ---------------- Weather & time of day ----------------
+   Every match rolls its own sky from a match seed: a timeline of weather
+   segments (clear / rain / fog / storm) with crossfaded transitions, plus
+   a day cycle that opens at dawn and slides toward night as the match
+   runs. The timeline is a pure function of (seed, match time) — same
+   seed, same sky — and none of it is cosmetic:
+     · fog and darkness shorten every sightline: bot perception range
+       and the lit radius drawn around the player scale together
+     · rain and storm muffle the world: distant gunfire stops carrying
+     · storm gusts physically shove every survivor, the player included
+   Gameplay randomness elsewhere still uses Math.random; only the sky is
+   seeded, so a match's weather replays exactly from its seed. */
+const ENV_ENABLED = true;
+const WX_TYPES = {
+  clear: { label:'Clear', icon:'☀️', rain:0, fog:0, storm:0, vis:1.00, audio:1.00 },
+  rain:  { label:'Rain',  icon:'🌧', rain:1, fog:0, storm:0, vis:0.86, audio:0.55 },
+  fog:   { label:'Fog',   icon:'🌫', rain:0, fog:1, storm:0, vis:0.52, audio:0.85 },
+  storm: { label:'Storm', icon:'⛈', rain:1, fog:0, storm:1, vis:0.74, audio:0.45 },
+};
+const WX_ORDER = ['clear','rain','fog','storm'];
+const WX_WEIGHTS = [0.38, 0.24, 0.20, 0.18];   /* matches WX_ORDER */
+const WX_TRANSITION = 6;                        /* seconds of crossfade at each boundary */
+const DAY_LEN = 300;                            /* seconds per full day cycle */
+const DAY_START_HOUR = 6.4;                     /* matches open just after dawn */
+function mulberry32(seed){
+  let a = seed >>> 0;
+  return function(){
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const smoothstep = x => { x = clamp(x, 0, 1); return x*x*(3-2*x); };
+const lerp = (a,b,t)=> a + (b-a)*t;
+/* Build the segment list for a seed. Storm segments also carry their
+   lightning schedule and gust character, all drawn from the seeded
+   stream, so the whole sky is reproducible from the one number. */
+function buildEnvTimeline(seed){
+  const rng = mulberry32(seed);
+  if (!ENV_ENABLED)
+    return [{ type:'clear', start:0, dur:1e9, flashes:[], gustPhase:0, gustBase:0 }];
+  const segs = [];
+  let t = 0, prev = null;
+  while (t < 900){
+    let type = null;
+    for (let tries=0; tries<4 && type === null; tries++){
+      const r = rng(); let acc = 0, pick = 'clear';
+      for (let i=0;i<WX_ORDER.length;i++){ acc += WX_WEIGHTS[i]; if (r < acc){ pick = WX_ORDER[i]; break; } }
+      if (pick !== prev || tries === 3) type = pick;
+    }
+    const dur = 26 + rng()*18;
+    const seg = { type, start:t, dur, flashes:[], gustPhase: rng()*TAU, gustBase: rng()*TAU };
+    if (type === 'storm'){
+      const n = 3 + Math.floor(rng()*4);
+      for (let i=0;i<n;i++) seg.flashes.push(2 + rng()*(dur-4));
+    }
+    segs.push(seg);
+    prev = type; t += dur;
+  }
+  return segs;
+}
+function envSegAt(segs, t){
+  let i = 0;
+  while (i < segs.length-1 && t >= segs[i].start + segs[i].dur) i++;
+  return i;
+}
+/* Daylight 0..1 for a clock hour, with a moonlight floor so a late match
+   is moody, never blind. Smoothstep ramps — the light never pops. */
+function daylightAt(hour){
+  if (hour < 5.5) return 0.12;
+  if (hour < 7.5) return 0.12 + 0.88*smoothstep((hour - 5.5)/2);
+  if (hour < 17) return 1;
+  if (hour < 19.5) return 1 - 0.88*smoothstep((hour - 17)/2.5);
+  return 0.12;
+}
+function todLabel(hour){
+  if (hour < 4.5 || hour >= 21.5) return 'Night';
+  if (hour < 7.5) return 'Dawn';
+  if (hour < 11) return 'Morning';
+  if (hour < 15) return 'Midday';
+  if (hour < 17.5) return 'Afternoon';
+  if (hour < 20) return 'Dusk';
+  return 'Evening';
+}
+function todIcon(hour){
+  const l = todLabel(hour);
+  return l === 'Night' ? '🌙' : l === 'Dawn' ? '🌅' : l === 'Dusk' ? '🌇' : l === 'Evening' ? '🌆' : '☀️';
+}
+function clockStr(hour){
+  const h = Math.floor(hour), m = Math.floor((hour - h)*60);
+  return String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0');
+}
+/* Sample the full environment state at match time t. Pure: same seed and
+   same t always produce the same sky. The current segment blends toward
+   the next across the transition window, so visibility, audio range and
+   gust strength all move smoothly — nothing ever pops. */
+function sampleEnv(segs, t){
+  const i = envSegAt(segs, t);
+  const seg = segs[i], cur = WX_TYPES[seg.type];
+  const nxt = segs[i+1] || null;
+  let mix = 0;
+  if (nxt && t > seg.start + seg.dur - WX_TRANSITION)
+    mix = smoothstep((t - (seg.start + seg.dur - WX_TRANSITION)) / WX_TRANSITION);
+  const N = nxt ? WX_TYPES[nxt.type] : cur;
+  const rain = lerp(cur.rain, N.rain, mix), fog = lerp(cur.fog, N.fog, mix),
+        storm = lerp(cur.storm, N.storm, mix);
+  const vis = lerp(cur.vis, N.vis, mix), audio = lerp(cur.audio, N.audio, mix);
+  const domSeg = (mix >= 0.5 && nxt) ? nxt : seg;
+  const dom = WX_TYPES[domSeg.type];
+  const hour = (DAY_START_HOUR + t * 24 / DAY_LEN) % 24;
+  const daylight = daylightAt(hour);
+  const lightVis = 0.55 + 0.45*daylight;
+  /* storm gusts: a slow veering wind with a pulsing envelope */
+  let gustX = 0, gustY = 0;
+  if (storm > 0.02){
+    const g = Math.max(0, 0.55 + 0.45*Math.sin(t*0.85 + domSeg.gustPhase)) * storm;
+    const ang = domSeg.gustBase + t*0.045;
+    gustX = Math.cos(ang) * 62 * g; gustY = Math.sin(ang) * 62 * g;
+  }
+  /* lightning envelope: a sub-second swell after each scheduled strike */
+  let flash = 0;
+  for (const s of [seg, nxt]){
+    if (!s) continue;
+    for (const ft of s.flashes){
+      const d = t - s.start - ft;
+      if (d >= 0 && d < 0.9) flash = Math.max(flash, Math.sin(d/0.9*Math.PI) * storm);
+    }
+  }
+  return {
+    type: domSeg.type, label: dom.label, icon: dom.icon,
+    rain, fog, storm, vis, audio,
+    hour, daylight, lightVis,
+    sight: vis * lightVis,
+    gustX, gustY, flash,
+    segIndex: i,
+  };
+}
+/* Live environment state for the running match. */
+let matchSeed = 0, matchTime = 0, envSegs = buildEnvTimeline(0);
+let envNow = sampleEnv(envSegs, 0);
+let envPrevType = envNow.type, envFlashWas = 0;
+const WX_FEED = {
+  rain: '🌧 Rain rolls over the valley — distant gunfire stops carrying',
+  fog: '🌫 Fog closes in — sightlines shrink for everyone',
+  storm: '⛈ A storm breaks over the valley — gusts shove everyone around',
+  clear: '☀️ The sky clears over the valley',
+};
+function updateEnv(dt){
+  matchTime += dt;
+  envNow = sampleEnv(envSegs, matchTime);
+  if (envNow.type !== envPrevType){
+    if (matchTime > 3) addFeed(WX_FEED[envNow.type]);
+    envPrevType = envNow.type;
+  }
+  /* thunder follows the flash by a beat, like the real thing */
+  if (envNow.flash > 0.55 && envFlashWas <= 0.55) sfx.thunder();
+  envFlashWas = envNow.flash;
+  sfx.setRain(envNow.rain, envNow.storm);
+}
+
 function spawnPos(){
   for (let tries=0; tries<60; tries++){
     const x = rand(90, WORLD.w-90), y = rand(90, WORLD.h-90);
@@ -317,11 +482,19 @@ function dropLoot(n){
   for (let i=0;i<8;i++){ const p=spawnPos(); pickups.push({ x:p.x, y:p.y, kind:'bandage', bob:rand(0,TAU) }); }
 }
 
-function resetGame(){
+function resetGame(seedOpt){
   fighters = []; bullets = []; pickups = []; particles = []; floaters = [];
   kills = 0; placement = 24; zoneStage = 0;
   pStats.shots = pStats.hits = pStats.dealt = pStats.taken = pStats.time = 0;
   shake = 0; hitmarkT = 0; heartT = 0; lastAlive = 24;
+  /* roll this match's sky: a fresh random seed per match in normal play,
+     or the given seed when a specific sky is being replayed/tested */
+  matchSeed = (typeof seedOpt === 'number' && isFinite(seedOpt))
+    ? (seedOpt >>> 0) : ((Math.random()*0x7fffffff)|0);
+  matchTime = 0;
+  envSegs = buildEnvTimeline(matchSeed);
+  envNow = sampleEnv(envSegs, 0);
+  envPrevType = envNow.type; envFlashWas = 0;
   Object.assign(zone, { x:WORLD.w/2, y:WORLD.h/2, r:1500, targetR:1500,
     tx:WORLD.w/2, ty:WORLD.h/2, phase:'wait', timer:10, dps:3 });
   player = makeFighter('YOU', true, 0); fighters.push(player);
@@ -458,6 +631,11 @@ function updateHUD(){
     $('hpbar').style.background = player.hp>50 ? 'linear-gradient(90deg,#37d67a,#a8e063)'
       : player.hp>25 ? 'linear-gradient(90deg,#e0a92e,#ffd75e)' : 'linear-gradient(90deg,#c0392b,#ff6b6b)';
     $('hptext').textContent = Math.max(0,Math.ceil(player.hp)) + ' HP';
+  }
+  const wxEl = $('wxNow'), todEl = $('todNow');
+  if (wxEl && todEl){
+    wxEl.textContent = envNow.icon + ' ' + envNow.label;
+    todEl.textContent = todIcon(envNow.hour) + ' ' + todLabel(envNow.hour) + ' ' + clockStr(envNow.hour);
   }
 }
 
@@ -597,8 +775,33 @@ const sfx = (()=>{
   function rel(f){
     if (!player || f.isPlayer) return { s:1, pan:0 };
     const d = Math.hypot(f.x - player.x, f.y - player.y);
-    if (d > 850) return null;
-    return { s: 1 - d/1000, pan: (f.x - player.x)/650 };
+    /* weather muffles the world: in rain or a storm, gunfire from across
+       the valley never reaches you — quiet skies are information too */
+    const hear = 850 * envNow.audio;
+    if (d > hear) return null;
+    return { s: (1 - d/(hear*1.18)) * (0.45 + 0.55*envNow.audio), pan: (f.x - player.x)/650 };
+  }
+  /* Ambient rain/storm bed: one looped noise source through a lowpass,
+     its gain following the weather. Started lazily once audio exists;
+     under a clear sky the gain sits at zero and the loop costs nothing. */
+  let ambGain = null;
+  function setRain(rainI, stormI){
+    if (!ac || !master) return;
+    try {
+      if (!ambGain){
+        const src = ac.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+        const fl = ac.createBiquadFilter(); fl.type = 'lowpass'; fl.frequency.value = 1400;
+        ambGain = ac.createGain(); ambGain.gain.value = 0;
+        src.connect(fl); fl.connect(ambGain); ambGain.connect(master);
+        src.start(0, 0.13);
+      }
+      ambGain.gain.setTargetAtTime(clamp(rainI*0.055 + stormI*0.035, 0, 0.09), ac.currentTime, 0.6);
+    } catch(e){ /* ambience is optional */ }
+  }
+  function thunder(){
+    if (throttle('thunder', 900)) return;
+    noiseHit(0.9, 0.24, 150, { delay: 0.35, q: 0.4 });
+    tone(52, 0.8, 'sine', 0.22, { delay: 0.35, slide: 34 });
   }
   /* Mute: one flag on the master gain, persisted like the game's other
      settings. Every sound the game makes flows through this one node, so
@@ -619,6 +822,7 @@ const sfx = (()=>{
   }
   return {
     unlock(){ ensure(); },
+    setRain, thunder,
     muted(){ return muted; },
     setMuted,
     toggleMuted(){ setMuted(!muted); },
@@ -675,13 +879,14 @@ function botThink(f, dt){
   if (f.think <= 0){
     f.think = rand(0.12, 0.3);
     const dz = Math.hypot(f.x-zone.x, f.y-zone.y);
-    /* nearest visible enemy */
+    /* nearest visible enemy — fog and darkness shrink the 460px sightline
+       for bots exactly as much as for the player */
     let enemy = null, ed = 1e9;
     for (const o of fighters){
       if (o===f || !o.alive) continue;
       if (o.isPlayer && spawnT > 0) continue;   /* spawn grace: nobody jumps you off the drop */
       const d = Math.hypot(o.x-f.x, o.y-f.y);
-      if (d < ed && d < 460 && !lineBlocked(f.x,f.y,o.x,o.y)){ enemy = o; ed = d; }
+      if (d < ed && d < 460 * envNow.sight && !lineBlocked(f.x,f.y,o.x,o.y)){ enemy = o; ed = d; }
     }
     f.enemy = enemy;
     if (dz > zone.r - 30){                       /* get inside the circle first */
@@ -1095,6 +1300,61 @@ function drawZone(t){
     ctx.beginPath(); ctx.arc(zone.tx, zone.ty, zone.targetR, 0, TAU); ctx.stroke();
   }
 }
+/* Screen-space rain: a small recycled drop field, thinned on touch
+   devices so the weather never costs frames on a phone. */
+const rainDrops = [];
+for (let i=0;i<110;i++) rainDrops.push({ x:Math.random(), y:Math.random(), l:0.5+Math.random()*0.7, s:0.55+Math.random()*0.6 });
+let lastRenderT = 0;
+/* Weather & daylight overlay. The lit radius drawn around the player IS
+   the current sight range (weather vis × daylight), so what you can see
+   is exactly what the valley currently lets anyone see — bots included. */
+function drawEnvOverlay(t){
+  const dtR = Math.min(0.05, Math.max(0, t - lastRenderT)); lastRenderT = t;
+  if (!player) return;
+  const px = player.x - cam.x, py = player.y - cam.y;
+  const diag = Math.hypot(VW, VH);
+  const night = 1 - envNow.daylight;
+  if (night > 0.02){   /* flat night tint over everything */
+    ctx.fillStyle = `rgba(16,20,52,${(night*0.20).toFixed(3)})`;
+    ctx.fillRect(0,0,VW,VH);
+  }
+  if (envNow.fog > 0.02){   /* fog murk beyond the sight radius */
+    const vr = Math.max(170, diag*0.60*envNow.sight);
+    const g = ctx.createRadialGradient(px, py, vr*0.45, px, py, vr);
+    const a = envNow.fog * (0.34 + 0.30*envNow.daylight);
+    g.addColorStop(0, 'rgba(172,180,172,0)');
+    g.addColorStop(1, `rgba(172,180,172,${a.toFixed(3)})`);
+    ctx.fillStyle = g; ctx.fillRect(0,0,VW,VH);
+  }
+  if (night > 0.02 || envNow.sight < 0.98){   /* darkness past the light's reach */
+    const vr = Math.max(170, diag*0.60*envNow.sight);
+    const g = ctx.createRadialGradient(px, py, vr*0.5, px, py, vr);
+    const a = clamp(night*0.62 + (1 - envNow.sight)*0.25, 0, 0.72);
+    g.addColorStop(0, 'rgba(6,8,26,0)');
+    g.addColorStop(1, `rgba(6,8,26,${a.toFixed(3)})`);
+    ctx.fillStyle = g; ctx.fillRect(0,0,VW,VH);
+  }
+  if (envNow.rain > 0.03){   /* rain streaks, slanted by the gust wind */
+    const n = Math.floor(rainDrops.length * envNow.rain * (('ontouchstart' in window) ? 0.5 : 1));
+    const slant = clamp(envNow.gustX*0.004, -0.35, 0.35) + 0.08;
+    ctx.strokeStyle = 'rgba(174,194,224,.45)'; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i=0;i<n;i++){
+      const d = rainDrops[i];
+      d.y += d.s * (0.9 + envNow.storm*0.5) * dtR * 1.6;
+      d.x += slant * d.s * dtR * 1.6;
+      if (d.y > 1){ d.y = -0.03; d.x = Math.random(); }
+      if (d.x > 1) d.x -= 1; else if (d.x < 0) d.x += 1;
+      const x = d.x*VW, y = d.y*VH, len = 13*d.l*(1 + envNow.storm*0.4);
+      ctx.moveTo(x, y); ctx.lineTo(x - slant*len, y + len);
+    }
+    ctx.stroke();
+  }
+  if (envNow.flash > 0.01){   /* lightning washes the whole screen for a blink */
+    ctx.fillStyle = `rgba(235,240,255,${(envNow.flash*0.26).toFixed(3)})`;
+    ctx.fillRect(0,0,VW,VH);
+  }
+}
 function render(t){
   ctx.fillStyle = '#0e120a'; ctx.fillRect(0,0,VW,VH);
   cam.x = clamp(player.x - VW/2, 0, Math.max(0, WORLD.w - VW));
@@ -1150,6 +1410,7 @@ function render(t){
     vg.addColorStop(1, `rgba(160,10,10,${a.toFixed(3)})`);
     ctx.fillStyle = vg; ctx.fillRect(0,0,VW,VH);
   }
+  drawEnvOverlay(t);
   /* minimap */
   const mw = 118, mh = 86, mx0 = VW - mw - 10, my0 = VH - mh - 10;
   ctx.fillStyle = 'rgba(15,8,20,.8)'; ctx.fillRect(mx0, my0, mw, mh);
@@ -1164,6 +1425,8 @@ function render(t){
   ctx.fillStyle = 'rgba(245,230,200,.8)';   /* points of interest */
   for (const p of POIS) ctx.fillRect(mx0 + p[0]*sx - 1.5, my0 + p[1]*sy - 1.5, 3, 3);
   for (const f of fighters){ if (!f.alive) continue;
+    /* in fog or darkness, far-off survivors vanish from the map too */
+    if (!f.isPlayer && player && Math.hypot(f.x-player.x, f.y-player.y) > 460 * envNow.sight * 1.2) continue;
     ctx.fillStyle = f.isPlayer ? '#ffd75e' : '#ff6b6b';
     ctx.fillRect(mx0 + f.x*sx - (f.isPlayer?2.5:1.5), my0 + f.y*sy - (f.isPlayer?2.5:1.5), f.isPlayer?5:3, f.isPlayer?5:3); }
 }
@@ -1177,6 +1440,17 @@ let last = 0, acc = 0;
 function step(dt){
   spawnT = Math.max(0, spawnT - dt);
   updateZone(dt);
+  updateEnv(dt);
+  /* storm gusts shove every survivor — player and bots alike, dash or
+     not. Applied before anyone moves or aims, so every action this step
+     starts from the position the weather actually left them in. */
+  if (envNow.storm > 0.02 && (envNow.gustX !== 0 || envNow.gustY !== 0)){
+    for (const f of fighters){
+      if (!f.alive) continue;
+      f.x += envNow.gustX * dt; f.y += envNow.gustY * dt;
+      collide(f);
+    }
+  }
   updatePlayer(dt);
   for (const f of fighters){
     if (!f.alive) continue;
@@ -1441,6 +1715,31 @@ $('muteBtn').addEventListener('click', ()=>{ sfx.unlock(); sfx.toggleMuted(); })
 $('pauseBtn').addEventListener('click', togglePause);
 $('resumeBtn').addEventListener('click', ()=> setPaused(false));
 sfx.paintBtn();
+
+/* ---------------- Test hooks (headless harness) ---------------- */
+window.SV = {
+  start(seed){
+    resetGame(seed);
+    gameState = 'playing';
+    setPaused(false);
+    return this.state();
+  },
+  step(dt){ if (gameState === 'playing' && !paused) step(dt); },
+  setPaused,
+  state(){
+    return {
+      mode: gameState, paused, seed: matchSeed, time: matchTime,
+      alive: fighters.filter(f=>f.alive).length,
+      weather: envNow.type, wxLabel: envNow.label,
+      rain: envNow.rain, fog: envNow.fog, storm: envNow.storm,
+      vis: envNow.vis, audio: envNow.audio, sight: envNow.sight,
+      hour: envNow.hour, daylight: envNow.daylight,
+      gustX: envNow.gustX, gustY: envNow.gustY, flash: envNow.flash,
+    };
+  },
+  envAt(seed, t){ return sampleEnv(buildEnvTimeline(seed>>>0), t); },
+  timeline(seed){ return buildEnvTimeline(seed>>>0).map(s=>({ type:s.type, start:s.start, dur:s.dur })); },
+};
 
 /* Build a menu backdrop so the start screen isn't empty */
 resetGame();

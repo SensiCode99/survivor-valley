@@ -24,6 +24,7 @@ No downloads, no accounts, no ads. Desktop or phone.
 - **24 survivors, one winner** — you plus 23 bots who loot, roam, fight *each other*, heal and flee the gas on the same rules you play by
 - **Four-weapon loot set** — Shotgun, Hunting Rifle, Pistol and Machete, plus **Bandages** to heal; walk over a new weapon to swap, and every grab is once-only (no pickup spam, no instant re-grabs)
 - **Six-stage toxic gas** — the circle shrinks in stages, from a 4 HP/s tickle to a 30 HP/s finisher, so every match ends in a duel, not a camp-out
+- **Living weather & daylight** — every match rolls its own seeded sky: clear, rain, fog and storm segments crossfade as the match runs, and the clock slides from dawn toward night. Fog and darkness shorten everyone's sightlines, rain swallows distant gunfire, and storm gusts physically shove every survivor — see [Weather & time of day](#weather--time-of-day)
 - **You can't lose yourself** — you spawn in an ivory-and-gold double ring with a light-pillar beacon and a 2.5-second grace window while you get your bearings
 - **Kill feed** (top-right) announcing every takedown and how it happened, plus kill banners and a **FINAL DUEL** callout when the valley narrows to two
 - **Minimap** (bottom-right) with the safe circle, the *next* circle, points of interest and every living survivor
@@ -58,10 +59,26 @@ No downloads, no accounts, no ads. Desktop or phone.
 - The minimap (bottom-right) shows the safe circle, where it's shrinking to, points of interest (gas station, store block, the wrecked cars) and every living survivor.
 - The kill feed (top-right) announces every takedown and how it happened.
 
+## Weather & time of day
+
+Every match is dealt a **match seed**, and the seed deals the sky: a timeline of weather segments that crossfade into each other (6-second blends — nothing ever pops), plus a day cycle that opens at dawn (06:24) and advances a full 24 hours over 5 minutes of match time. The HUD's left panel always shows the current weather and the clock. Same seed, same sky — the weather replays exactly.
+
+None of it is cosmetic. One combined **sight range** (weather visibility × daylight) governs bot perception, the lit radius drawn around you, and how far the minimap can see; one **hearing range** governs how far gunfire carries.
+
+| Weather | Sight range | Hearing range | Mechanical effect |
+| --- | --- | --- | --- |
+| ☀️ Clear | ×1.00 | ×1.00 (850 px) | Baseline — full information, both ways |
+| 🌧 Rain | ×0.86 | ×0.55 (~470 px) | Distant gunfire stops carrying: fights two screens away go silent, so rain is stealth weather. Ambient rain audio rises with the downpour |
+| 🌫 Fog | ×0.52 | ×0.85 | Sightlines halve for *everyone* — bots spot you as late as you spot them, and far survivors vanish from the minimap. Ambush weather |
+| ⛈ Storm | ×0.74 | ×0.45 (~380 px) | Rain plus **gusts**: a veering wind that builds and fades, physically pushing every survivor (up to ~62 px/s against a 235 px/s walk) — aim and movement both have to lean into it. Lightning flashes, thunder rolls in a beat later |
+
+**Daylight** multiplies sight on top of the weather: full light from morning to late afternoon, a moonlit floor of ×0.55 sight at night — a long final circle fought at dusk or in the dark is a genuinely different fight, and the kill feed calls out every weather change as it rolls in. Weather applies to bots on exactly the same terms as the player; there is no weather information the bots get that you don't.
+
 ## Tech
 
 - Single self-contained `index.html` — vanilla JavaScript + canvas, no build step, no dependencies, no external assets. Everything is original and drawn in code.
 - Bot survivors run a simple state machine: seek loot → fight → flee to the zone → heal.
+- The sky is the one seeded system in the game: a mulberry32 stream builds each match's weather timeline from its match seed, and the live environment is sampled as a pure function of (seed, match time) — every other system keeps the game's usual randomness. Weather rendering is capped for phones (the rain field thins on touch devices, one gradient pass per layer).
 - The gas zone shrinks through 6 stages, from a 4 HP/s tickle to a 30 HP/s finisher.
 - Fixed-timestep simulation (120 Hz accumulator) so gameplay speed is identical on 60 Hz and 120 Hz screens, with rendering on every animation frame.
 - Scenery (ground + obstacles) is pre-rendered once to an offscreen canvas and blitted per frame; obstacles live in a spatial grid so collision, bullet and sight-line checks only test nearby scenery; bullets, particles and floaters are object-pooled.
@@ -70,7 +87,7 @@ No downloads, no accounts, no ads. Desktop or phone.
 
 ### Tests
 
-A headless test harness in [`tests/harness.mjs`](tests/harness.mjs) loads the real game script out of `index.html` into a stubbed sandbox and drives the actual simulation — spawn-identity, pickup once-only and per-weapon aim regressions, three scripted full matches against the 23 bots, and one marathon match through all six gas stages. **88 checks, no dependencies:**
+A headless test harness in [`tests/harness.mjs`](tests/harness.mjs) loads the real game script out of `index.html` into a stubbed sandbox and drives the actual simulation — spawn-identity, pickup once-only and per-weapon aim regressions, three scripted full matches against the 23 bots, one marathon match through all six gas stages, and a weather suite covering seed determinism, per-weather effects, transition smoothness and an `ENV_ENABLED` mutation control. **163 checks, no dependencies:**
 
 ```bash
 node tests/harness.mjs

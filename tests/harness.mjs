@@ -14,6 +14,8 @@
      6. Shotgun buff — 6-shell tube, interruptible shell-by-shell reload
      7. Stats tracker — end-of-match board submission (mocked transport)
      8. Mute + pause — master-gain toggle, persistence, frozen match (issue #10)
+     9. Weather & time of day — seeded sky determinism, per-weather effects,
+        smooth transitions, live HUD, pause freeze, ENV_ENABLED mutation control
 
    A test-only export hook is appended to the evaluated source so the
    harness can reach the game's internal state; the shipped index.html
@@ -93,6 +95,9 @@ const hook = `
   set placement(v){ placement = v; },
   get kills(){ return kills; }, set kills(v){ kills = v; },
   get paused(){ return paused; }, get pStats(){ return pStats; },
+  get envNow(){ return envNow; }, get matchSeed(){ return matchSeed; },
+  get matchTime(){ return matchTime; },
+  buildEnvTimeline, sampleEnv,
   cam, keys, mouse, WEAPONS, SPAWN_GRACE, sfx,
   resetGame, startGame, step, render, updatePlayer, updatePickups, botThink, attack,
   endGame, loop, togglePause, setPaused
@@ -589,6 +594,160 @@ await (async () => {
     scoreCount() === sc0 + 1, `scores ${sc0} -> ${scoreCount()}`);
   check('pause stays off once the match is over', G.paused === false);
 })();
+
+/* =====================================================================
+   9. Weather & time of day — the seeded sky
+   ===================================================================== */
+section('weather & time of day — seeded sky, real effects, smooth transitions');
+{
+  const tlOf = seed => G.buildEnvTimeline(seed);
+  const at = (seed, t) => G.sampleEnv(tlOf(seed), t);
+  const findSeed = pred => { for (let s = 1; s < 3000; s++) if (pred(tlOf(s))) return s; return -1; };
+  const clearSeed = findSeed(tl => tl[0].type === 'clear');
+  const rainSeed  = findSeed(tl => tl[0].type === 'rain');
+  const fogSeed   = findSeed(tl => tl[0].type === 'fog');
+  const stormSeed = findSeed(tl => tl[0].type === 'storm');
+  const changeSeed = findSeed(tl => new Set(tl.slice(0, 8).map(x => x.type)).size >= 2);
+  check('seed hunt finds all four opening weathers',
+    clearSeed > 0 && rainSeed > 0 && fogSeed > 0 && stormSeed > 0,
+    `clear=${clearSeed} rain=${rainSeed} fog=${fogSeed} storm=${stormSeed}`);
+
+  /* determinism: the sky is a pure function of (seed, match time) */
+  for (const seed of [7, 42, 1999]) {
+    const a = [], b = [];
+    for (let t = 0; t <= 300; t += 5) { a.push(JSON.stringify(at(seed, t))); b.push(JSON.stringify(at(seed, t))); }
+    check(`seed ${seed}: sampling the sky twice gives identical weather, t=0..300`, a.join('|') === b.join('|'));
+    check(`seed ${seed}: timeline rebuilds identically`,
+      JSON.stringify(tlOf(seed)) === JSON.stringify(tlOf(seed)));
+  }
+  check('different seeds roll different skies (7 vs 8)',
+    JSON.stringify(tlOf(7)) !== JSON.stringify(tlOf(8)));
+
+  /* smoothness: crossfaded transitions — no channel ever pops */
+  {
+    let prev = at(changeSeed, 0), maxVis = 0, maxAudio = 0, maxSight = 0, nan = false;
+    for (let t = 0.25; t <= 320; t += 0.25) {
+      const e = at(changeSeed, t);
+      for (const k of ['rain','fog','storm','vis','audio','sight','hour','daylight','gustX','gustY','flash'])
+        if (!isFinite(e[k])) nan = true;
+      maxVis = Math.max(maxVis, Math.abs(e.vis - prev.vis));
+      maxAudio = Math.max(maxAudio, Math.abs(e.audio - prev.audio));
+      maxSight = Math.max(maxSight, Math.abs(e.sight - prev.sight));
+      prev = e;
+    }
+    check('no NaN/Infinity anywhere in a 320 s sky sweep', !nan);
+    check('visibility never pops', maxVis <= 0.032, 'max step ' + maxVis.toFixed(4) + ' per 0.25 s');
+    check('audio range never pops', maxAudio <= 0.037, 'max step ' + maxAudio.toFixed(4) + ' per 0.25 s');
+    check('combined sight range never pops', maxSight <= 0.042, 'max step ' + maxSight.toFixed(4) + ' per 0.25 s');
+  }
+
+  /* each weather's mechanical effect, present in the sampled sim state */
+  {
+    const c = at(clearSeed, 1), r = at(rainSeed, 1), f = at(fogSeed, 1), st = at(stormSeed, 1);
+    check('clear: full sight, full hearing, no weather channels',
+      c.vis === 1 && c.audio === 1 && c.rain === 0 && c.fog === 0 && c.storm === 0);
+    check('rain: gunfire hearing range scaled to 0.55, sight to 0.86',
+      Math.abs(r.audio - 0.55) < 1e-9 && Math.abs(r.vis - 0.86) < 1e-9 && Math.abs(r.rain - 1) < 1e-9);
+    check('fog: sightlines scaled to 0.52',
+      Math.abs(f.vis - 0.52) < 1e-9 && Math.abs(f.fog - 1) < 1e-9);
+    check('storm: hearing scaled to 0.45, storm channel at full strength',
+      Math.abs(st.audio - 0.45) < 1e-9 && Math.abs(st.storm - 1) < 1e-9 && Math.abs(st.rain - 1) < 1e-9);
+    check('sight ranges order fog < storm < rain < clear at the same clock time',
+      f.sight < st.sight && st.sight < r.sight && r.sight < c.sight);
+    const seg = tlOf(stormSeed)[0];
+    let maxGust = 0, maxFlash = 0;
+    for (let t = 0; t < seg.dur; t += 0.05) {
+      const e = at(stormSeed, t);
+      maxGust = Math.max(maxGust, Math.hypot(e.gustX, e.gustY));
+      maxFlash = Math.max(maxFlash, e.flash);
+    }
+    check('storm gusts reach shove strength', maxGust > 20, 'peak ' + maxGust.toFixed(1) + ' px/s');
+    check('storm lightning fires inside the opening segment', maxFlash > 0.5, 'peak ' + maxFlash.toFixed(2));
+    check('rain has no gusts — gusts are storm-only', Math.hypot(at(rainSeed, 5).gustX, at(rainSeed, 5).gustY) === 0);
+  }
+
+  /* time of day: opens at dawn, advances steadily, night sees less */
+  {
+    check('matches open at dawn (06:24)', Math.abs(at(7, 0).hour - 6.4) < 1e-9);
+    let mono = true;
+    for (let t = 0; t < 280; t += 2.5)
+      if (Math.abs(((at(7, t + 2.5).hour - at(7, t).hour) + 24) % 24 - 0.2) > 1e-6) mono = false;
+    check('clock advances monotonically at a steady rate (mod 24h)', mono);
+    check('dawn light is partial at the drop', at(7, 0).daylight > 0.4 && at(7, 0).daylight < 0.75,
+      'daylight=' + at(7, 0).daylight.toFixed(2));
+    check('full daylight by midday (t=70 s)', Math.abs(at(7, 70).daylight - 1) < 1e-9);
+    check('night floor (moonlight) late in a long match (t=200 s)', Math.abs(at(7, 200).daylight - 0.12) < 1e-9);
+    check('the same weather sees less at night than at midday', at(7, 200).sight < at(7, 70).sight);
+  }
+
+  /* live integration: the running match and the HUD wear the sky */
+  G.startGame();
+  G.resetGame(fogSeed);
+  check('resetGame records the match seed', G.matchSeed === fogSeed, 'seed=' + G.matchSeed);
+  sim(2);
+  check('live match is in fog', G.envNow.type === 'fog', 'type=' + G.envNow.type);
+  check('live sight range is fog-shrunk', G.envNow.sight < 0.6, 'sight=' + G.envNow.sight.toFixed(2));
+  check('HUD shows the weather', documentStub.getElementById('wxNow').textContent.includes('Fog'),
+    documentStub.getElementById('wxNow').textContent);
+  check('HUD shows the time of day', documentStub.getElementById('todNow').textContent.includes('Dawn'),
+    documentStub.getElementById('todNow').textContent);
+  G.resetGame(stormSeed);
+  let gustSeen = 0;
+  for (let i = 0; i < 600 && gustSeen <= 5; i++){ G.step(STEP); gustSeen = Math.max(gustSeen, Math.hypot(G.envNow.gustX, G.envNow.gustY)); }
+  check('live storm produces gust drift in the sim', gustSeen > 5, gustSeen.toFixed(1) + ' px/s');
+
+  /* the sky freezes with the pause and resumes with the match */
+  G.startGame();
+  G.resetGame(42);
+  /* the loop clock is shared across sections and only moves forward —
+     this section's timestamps continue past the pause section's */
+  G.loop(20000); G.loop(20100);                  /* prime the loop clock, then 0.1 s of play */
+  const mt1 = G.matchTime, sky1 = JSON.stringify(G.envNow);
+  check('match clock runs through the real loop', mt1 > 0, 't=' + mt1);
+  G.setPaused(true);
+  G.loop(21000); G.loop(22000); G.loop(29000);
+  check('sky and match clock frozen while paused', G.matchTime === mt1 && JSON.stringify(G.envNow) === sky1);
+  G.setPaused(false);
+  G.loop(29200);
+  check('sky resumes with the match', G.matchTime > mt1);
+
+  /* negative control A: without sim steps, nothing about the sky moves */
+  G.resetGame(42);
+  const idle1 = JSON.stringify(G.envNow);
+  check('idle: no steps, no sky change, clock at 0',
+    JSON.stringify(G.envNow) === idle1 && G.matchTime === 0);
+
+  /* negative control B: the weather system switched off in a source copy */
+  const MUT = m[1].replace('const ENV_ENABLED = true;', 'const ENV_ENABLED = false;');
+  check('mutation applied to source copy', MUT !== m[1]);
+  {
+    const sb2 = {
+      console, setTimeout, clearTimeout,
+      performance: sandbox.performance,
+      localStorage: sandbox.localStorage,
+      document: documentStub,
+      addEventListener(){},
+      innerWidth: 1280, innerHeight: 800,
+      AudioContext: undefined, webkitAudioContext: undefined,
+      requestAnimationFrame: () => 0,
+      Math: sandbox.Math
+    };
+    sb2.window = sb2;
+    vm.createContext(sb2);
+    vm.runInContext(MUT + hook, sb2, { filename: 'survivor-valley-mut.js' });
+    const G2 = sb2.__game;
+    let allClear = true;
+    for (let t = 0; t <= 300; t += 5) {
+      const e = G2.sampleEnv(G2.buildEnvTimeline(stormSeed), t);
+      if (e.type !== 'clear' || e.vis !== 1 || e.audio !== 1 || e.storm !== 0 || Math.hypot(e.gustX, e.gustY) !== 0) allClear = false;
+    }
+    check('mutated build: the stormiest seed stays clear, calm and full-range for 300 s', allClear);
+    G2.startGame();
+    G2.resetGame(stormSeed);
+    for (let i = 0; i < 200; i++) G2.step(STEP);
+    check('mutated build: live match never leaves clear', G2.envNow.type === 'clear' && G2.envNow.audio === 1);
+  }
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
