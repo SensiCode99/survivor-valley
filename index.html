@@ -1159,16 +1159,21 @@ function drawObstacles(c){
   for (const o of obstacles){
     if (o.kind==='building'){
       /* house / store block: walls, roof trim, lit windows */
+      c.fillStyle = 'rgba(0,0,0,.22)'; c.fillRect(o.x+7,o.y+9,o.w,o.h);   /* sun shadow grounds the block */
       c.fillStyle = '#6e5136'; c.fillRect(o.x,o.y,o.w,o.h);
       c.fillStyle = '#8a6a45'; c.fillRect(o.x,o.y,o.w,10);
       c.fillStyle = '#ffe9a8';
       const n = Math.floor(o.w/70);
       for (let i=0;i<n;i++) c.fillRect(o.x+28+i*70, o.y+o.h/2-5, 12, 10);
     } else if (o.kind==='tree'){
+      c.fillStyle = 'rgba(0,0,0,.25)'; c.beginPath();   /* canopy shadow, offset with the sun */
+      c.ellipse(o.x+o.w/2+12, o.y+o.h/2+16, o.w/2, o.w/4, 0, 0, TAU); c.fill();
       c.fillStyle = '#5d4028'; c.beginPath(); c.arc(o.x+o.w/2, o.y+o.h/2, 9, 0, TAU); c.fill();
       c.fillStyle = '#2f5d23'; c.beginPath();
       c.arc(o.x+o.w/2, o.y+o.h/2, o.w/2, 0, TAU); c.fill();
       c.fillStyle = '#3f7a2e'; c.beginPath(); c.arc(o.x+o.w/2, o.y+o.h/2, o.w/2-10, 0, TAU); c.fill();
+      c.fillStyle = 'rgba(150,205,95,.32)'; c.beginPath();   /* sunlit crown, upper-left */
+      c.arc(o.x+o.w/2-13, o.y+o.h/2-13, o.w/4.5, 0, TAU); c.fill();
     } else if (o.kind==='car'){
       /* wrecked car: rusty body, cabin glass, wheels */
       c.fillStyle = '#7a3b2e'; c.fillRect(o.x,o.y,o.w,o.h);
@@ -1191,6 +1196,57 @@ function drawObstacles(c){
     }
   }
 }
+/* Living-ground detail, painted into the same baked layer: grass tufts,
+   flower flecks in the fields and worn dirt where feet and tyres pass.
+   Seeded with a tiny LCG (same trick as the gas field) so the valley is
+   identical on every load, and kept clear of obstacles, roads and the
+   dirt lot. All of it is bake-time only — the per-frame cost stays one
+   drawImage, which is what keeps phones at full frame rate. */
+function drawDecor(c){
+  let s = 987654321;
+  const rnd = ()=>{ s = (s*1103515245 + 12345) & 0x7fffffff; return s/0x7fffffff; };
+  const inPad = (x,y,x0,y0,x1,y1,pad)=> x>x0-pad && x<x1+pad && y>y0-pad && y<y1+pad;
+  const blocked = (x,y)=>{
+    for (const o of obstacles) if (inPad(x, y, o.x, o.y, o.x+o.w, o.y+o.h, 14)) return true;
+    if (inPad(x, y, 0, 894, WORLD.w, 1026, 10)) return true;     /* horizontal road */
+    if (inPad(x, y, 1234, 0, 1366, WORLD.h, 10)) return true;    /* vertical road */
+    if (inPad(x, y, 1074, 754, 1526, 1206, 6)) return true;      /* dirt lot */
+    return false;
+  };
+  /* worn dirt at the landmarks, under everything else */
+  for (const [px,py] of POIS){
+    c.fillStyle = 'rgba(122,96,58,.14)';
+    c.beginPath(); c.ellipse(px, py, 190, 110, 0, 0, TAU); c.fill();
+    c.fillStyle = 'rgba(122,96,58,.20)';
+    c.beginPath(); c.ellipse(px, py, 120, 70, 0, 0, TAU); c.fill();
+  }
+  /* grass tufts: three short blades, two greens */
+  c.lineWidth = 1.6;
+  for (let i=0;i<1100;i++){
+    const x = rnd()*WORLD.w, y = rnd()*WORLD.h;
+    if (blocked(x,y)) continue;
+    c.strokeStyle = rnd() < 0.5 ? 'rgba(38,66,22,.55)' : 'rgba(122,158,66,.5)';
+    const h = 5 + rnd()*6;
+    c.beginPath();
+    c.moveTo(x-3, y); c.lineTo(x-4, y-h);
+    c.moveTo(x, y);   c.lineTo(x, y-h-2);
+    c.moveTo(x+3, y); c.lineTo(x+4, y-h);
+    c.stroke();
+  }
+  /* flower flecks, clustered in the four fields */
+  const fields = [[240,420,660,720],[1940,420,2360,720],[240,1180,660,1480],[1940,1180,2360,1480]];
+  const cols = ['#f7e9a0','#e8b4d8','#f5f5f5','#ffb35c'];
+  for (const [x0,y0,x1,y1] of fields){
+    for (let i=0;i<70;i++){
+      const x = x0 + rnd()*(x1-x0), y = y0 + rnd()*(y1-y0);
+      if (blocked(x,y)) continue;
+      c.fillStyle = cols[(rnd()*cols.length)|0];
+      c.globalAlpha = 0.5 + rnd()*0.4;
+      c.beginPath(); c.arc(x, y, 1.6 + rnd()*1.4, 0, TAU); c.fill();
+    }
+  }
+  c.globalAlpha = 1;
+}
 /* Pre-rendered scenery: ground + obstacles never change, so they are baked
    once into an offscreen canvas and blitted each frame — one drawImage in
    place of hundreds of path ops, the single biggest frame win on phones. */
@@ -1198,7 +1254,7 @@ const staticLayer = document.createElement('canvas');
 staticLayer.width = WORLD.w; staticLayer.height = WORLD.h;
 (function bakeStatic(){
   const c = staticLayer.getContext('2d');
-  drawGround(c); drawObstacles(c);
+  drawGround(c); drawObstacles(c); drawDecor(c);
 })();
 /* Loot glow sprites, baked once per colour (drawPickups used to build a
    fresh radial gradient for every pickup, every frame). */
