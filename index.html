@@ -1062,6 +1062,19 @@ function updatePlayer(dt){
 
 /* ---------------- Pickups / bullets / fx ---------------- */
 function updatePickups(dt){
+  /* loot magnet (player only): loot already within a short step slides
+     the last few pixels in, so gathering feels like scooping instead of
+     pixel-hunting the exact grab point. Every grab rule below still
+     applies unchanged — arming, the dropper step-away rule and the
+     full-HP bandage skip all gate the magnet too. */
+  if (player && player.alive){
+    for (const p of pickups){
+      if (p.armT > 0 || p.lastDropper) continue;
+      if (p.kind === 'bandage' && player.hp >= player.maxhp) continue;
+      const dx = player.x - p.x, dy = player.y - p.y, d = Math.hypot(dx, dy);
+      if (d < 72 && d > 1){ p.x += dx/d*260*dt; p.y += dy/d*260*dt; }
+    }
+  }
   for (const p of pickups){
     if (p.armT > 0) p.armT -= dt;   /* freshly dropped loot must arm before anyone can grab it */
     /* a swap-dropped weapon can be reclaimed by its dropper only after they
@@ -1079,6 +1092,7 @@ function updatePickups(dt){
           f.hp = Math.min(f.maxhp, f.hp + 35);
           const fl = obtain(floaterPool, floaters);
           fl.x = f.x; fl.y = f.y-26; fl.txt = '+35'; fl.color = '#7dff8a'; fl.t = 0.8;
+          burst(f.x, f.y - 6, 8, '#7dff8a', 70);   /* heal sparkle: the patch-up reads at a glance, yours or a rival's */
           if (f.isPlayer) sfx.bandage();
         } else {
           if (f.weapon === p.kind) continue;
@@ -1092,6 +1106,7 @@ function updatePickups(dt){
             const fl = obtain(floaterPool, floaters);
             fl.x = f.x; fl.y = f.y-30; fl.txt = WEAPONS[p.kind].name.toUpperCase()+'!';
             fl.color = '#7ee8fa'; fl.t = 1;
+            burst(p.x, p.y, 10, LOOT_STYLE[p.kind].c, 150);   /* a pop in the weapon's own colour seals the grab */
             sfx.pickup();
           }
         }
