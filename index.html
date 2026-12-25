@@ -104,7 +104,7 @@
     <div id="hpbarOuter"><div id="hpbar"></div></div>
     <div id="hptext">100 HP</div>
   </div>
-  <div id="help" class="hidden">WASD / Arrows — move &nbsp;•&nbsp; Mouse — aim &nbsp;•&nbsp; Click — attack<br>Shift / Space — dash &nbsp;•&nbsp; Walk over glowing loot to grab it &nbsp;•&nbsp; Stay inside the circle — the gas kills!<br>P / Esc — pause &nbsp;•&nbsp; M — mute</div>
+  <div id="help" class="hidden">WASD / Arrows — move &nbsp;•&nbsp; Mouse — aim &nbsp;•&nbsp; Click — attack<br>Shift / Space — dash &nbsp;•&nbsp; Walk over glowing loot to grab it &nbsp;•&nbsp; Unarmed? Follow the chevron to the nearest weapon &nbsp;•&nbsp; Stay inside the circle — the gas kills!<br>P / Esc — pause &nbsp;•&nbsp; M — mute</div>
 
   <div id="touchUI" class="hidden">
     <div id="stick"><div id="stickKnob"></div></div>
@@ -1506,6 +1506,41 @@ function render(t){
     ctx.fillText(f.txt, f.x, f.y); }
   ctx.globalAlpha = 1;
   ctx.restore();
+  /* Unarmed compass: while you only have fists, a chevron in your weapon's
+     colour points from screen centre toward the nearest weapon on the
+     ground, with the range under it. The first thirty seconds decide a
+     match, and they used to be a blind sprint — now the valley itself
+     tells an unarmed survivor where to run. It retires the moment you
+     pick up a real weapon, and never shows loot you can already see. */
+  if (gameState === 'playing' && player && player.alive && player.weapon === 'fists'){
+    let best = null, bd = 1e9;
+    for (const p of pickups){
+      if (p.kind === 'bandage') continue;
+      const d = dist2(player.x, player.y, p.x, p.y);
+      if (d < bd){ bd = d; best = p; }
+    }
+    if (best){
+      const sx = best.x - cam.x, sy = best.y - cam.y;
+      const onScreen = sx > 30 && sx < VW-30 && sy > 30 && sy < VH-30;
+      if (!onScreen){
+        const cx = VW/2, cy = VH/2;
+        const a = Math.atan2(sy - cy, sx - cx);
+        const R = Math.min(VW, VH)*0.36;
+        const ex = cx + Math.cos(a)*R, ey = cy + Math.sin(a)*R;
+        const bob = Math.sin(t*5)*4;
+        ctx.save();
+        ctx.translate(ex + Math.cos(a)*bob, ey + Math.sin(a)*bob); ctx.rotate(a);
+        ctx.fillStyle = LOOT_STYLE[best.kind].c; ctx.strokeStyle = '#20130a'; ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(13,0); ctx.lineTo(-8,-9); ctx.lineTo(-3,0); ctx.lineTo(-8,9);
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+        ctx.restore();
+        ctx.font = 'bold 11px Trebuchet MS'; ctx.textAlign = 'center';
+        ctx.fillStyle = LOOT_STYLE[best.kind].c;
+        ctx.fillText(LOOT_STYLE[best.kind].label + ' · ' + Math.round(Math.sqrt(bd)) + 'm', ex, ey + 26);
+      }
+    }
+  }
   /* low-HP heartbeat vignette (under 25 HP) */
   if (gameState === 'playing' && player && player.alive && player.hp < 25){
     const sev = 1 - player.hp/25;
