@@ -939,11 +939,38 @@ function roam(f){
 }
 function moveFighter(f, mx, my, dt){
   let sp = f.speed;
-  if (f.dashT > 0){ f.dashT -= dt; sp = 640;
+  const dashing = f.dashT > 0;
+  if (dashing){ f.dashT -= dt; sp = 640;
     if (f.dashAng !== undefined && !f.isPlayer){ mx = Math.cos(f.dashAng); my = Math.sin(f.dashAng); } }
   const m = Math.hypot(mx,my);
-  if (m > 0.01){ mx/=m; my/=m; f.x += mx*sp*dt; f.y += my*sp*dt; }
+  let dvx = 0, dvy = 0;
+  if (m > 0.01){ dvx = mx/m*sp; dvy = my/m*sp; }
+  if (dashing){ f.vx = dvx; f.vy = dvy; }   /* a dash is instant: no wind-up, no slide-out */
+  else {
+    /* momentum: velocity approaches the input direction fast enough to
+       stay snappy (~90 ms to full speed, ~70 ms to a stop) but with
+       enough weight that turns carve instead of snapping — the single
+       biggest "alive" difference over the old teleport-to-input motion */
+    const dv = Math.hypot(dvx - f.vx, dvy - f.vy), maxD = 2600*dt;
+    if (dv <= maxD){ f.vx = dvx; f.vy = dvy; }
+    else { f.vx += (dvx - f.vx)/dv*maxD; f.vy += (dvy - f.vy)/dv*maxD; }
+  }
+  f.x += f.vx*dt; f.y += f.vy*dt;
   collide(f);
+  /* feet feedback: dust puffs at a run, a coloured streak while dashing.
+     One pooled particle per beat, budget-capped like every other effect. */
+  if (f.vx*f.vx + f.vy*f.vy > 120*120){
+    f.stepT = (f.stepT || 0) - dt;
+    if (f.stepT <= 0 && particles.length < 420){
+      f.stepT = dashing ? 0.03 : 0.17;
+      const p = obtain(particlePool, particles);
+      p.x = f.x + rand(-6,6); p.y = f.y + 10;
+      p.vx = rand(-14,14); p.vy = rand(-20,-4);
+      p.t = dashing ? 0.3 : 0.38;
+      p.color = dashing ? f.color : '#c9b183';
+      p.r = dashing ? rand(2,3.4) : rand(1.6,3);
+    }
+  }
 }
 
 /* ---------------- Input ---------------- */
@@ -1010,7 +1037,15 @@ function updatePlayer(dt){
   if (p.dashT > 0){
     p.dashT -= dt;
     const m = Math.hypot(mx,my);
-    if (m > 0.01){ p.x += mx/m*640*dt; p.y += my/m*640*dt; collide(p); }
+    if (m > 0.01){ p.x += mx/m*640*dt; p.y += my/m*640*dt; collide(p);
+      p.vx = mx/m*640; p.vy = my/m*640; }   /* hand the dash velocity to the momentum model so the exit glides instead of snapping */
+    p.stepT = (p.stepT || 0) - dt;   /* same coloured dash streak the bots leave */
+    if (p.stepT <= 0 && particles.length < 420){
+      p.stepT = 0.03;
+      const pt = obtain(particlePool, particles);
+      pt.x = p.x + rand(-6,6); pt.y = p.y + 10; pt.vx = rand(-14,14); pt.vy = rand(-20,-4);
+      pt.t = 0.3; pt.color = p.color; pt.r = rand(2,3.4);
+    }
   } else moveFighter(p, mx, my, dt);
   /* aim */
   if (touch.aim.active && Math.hypot(touch.aim.x, touch.aim.y) > 0.2)
