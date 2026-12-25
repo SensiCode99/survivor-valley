@@ -29,6 +29,10 @@ No downloads, no accounts, no ads. Desktop or phone.
 - **Kill feed** (top-right) announcing every takedown and how it happened, plus kill banners and a **FINAL DUEL** callout when the valley narrows to two
 - **Minimap** (bottom-right) with the safe circle, the *next* circle, points of interest and every living survivor
 - **Game feel** — hitmarkers, bullet tracers, screen shake, a low-health heartbeat, and end-of-match stats: placement, kills, damage dealt and taken, accuracy and time survived
+- **Momentum movement** — survivors accelerate, carve turns and settle to a stop instead of snapping to the input direction; running kicks up dust and a dash leaves a coloured streak
+- **Gathering that scoops** — loot within a short step slides in and pops in its own colour when grabbed, and a bandage patch-up sparkles green, yours or a rival's
+- **Unarmed compass** — while you only have fists, a chevron points to the nearest weapon on the ground with its range; it retires the moment you pick one up
+- **A valley with texture** — grass tufts, flower-flecked fields and worn dirt at the landmarks are baked into the scenery layer, so the ground reads rich at zero per-frame cost
 - **Global leaderboard** — every finished match reports a placement-first score to the shared SensiCode99 tracker (a win banks a 1000 base, +25 per placement step above last place, +50 per survivor dropped); crack the Top 10 and you can sign the board with your name
 - **All sound synthesized live** — per-weapon gunshots with distance falloff and stereo pan, hit markers, kill confirms, gas warnings — zero audio files
 
@@ -81,13 +85,13 @@ None of it is cosmetic. One combined **sight range** (weather visibility × dayl
 - The sky is the one seeded system in the game: a mulberry32 stream builds each match's weather timeline from its match seed, and the live environment is sampled as a pure function of (seed, match time) — every other system keeps the game's usual randomness. Weather rendering is capped for phones (the rain field thins on touch devices, one gradient pass per layer).
 - The gas zone shrinks through 6 stages, from a 4 HP/s tickle to a 30 HP/s finisher.
 - Fixed-timestep simulation (120 Hz accumulator) so gameplay speed is identical on 60 Hz and 120 Hz screens, with rendering on every animation frame.
-- Scenery (ground + obstacles) is pre-rendered once to an offscreen canvas and blitted per frame; obstacles live in a spatial grid so collision, bullet and sight-line checks only test nearby scenery; bullets, particles and floaters are object-pooled.
+- Scenery (ground + obstacles) is pre-rendered once to an offscreen canvas and blitted per frame — the seeded grass tufts, flower flecks and worn-dirt detail are painted into that same bake, so a richer ground costs nothing per frame; obstacles live in a spatial grid so collision, bullet and sight-line checks only test nearby scenery; bullets, particles and floaters are object-pooled.
 - All sound is synthesized live with WebAudio — per-weapon gunshots with distance falloff and stereo pan, hit markers, kill confirms, gas warnings, a low-health heartbeat — zero audio files.
 - The end screen reports placement, kills, damage dealt/taken, gun accuracy and time survived; your best placement is remembered between visits (localStorage).
 
 ### Tests
 
-A headless test harness in [`tests/harness.mjs`](tests/harness.mjs) loads the real game script out of `index.html` into a stubbed sandbox and drives the actual simulation — spawn-identity, pickup once-only and per-weapon aim regressions, three scripted full matches against the 23 bots, one marathon match through all six gas stages, and a weather suite covering seed determinism, per-weather effects, transition smoothness and an `ENV_ENABLED` mutation control. **163 checks, no dependencies:**
+A headless test harness in [`tests/harness.mjs`](tests/harness.mjs) loads the real game script out of `index.html` into a stubbed sandbox and drives the actual simulation — spawn-identity, pickup once-only and per-weapon aim regressions, three scripted full matches against the 23 bots, one marathon match through all six gas stages, a weather suite covering seed determinism, per-weather effects, transition smoothness and an `ENV_ENABLED` mutation control, and a polish suite covering momentum movement, the loot magnet and the unarmed compass. **170 checks, no dependencies:**
 
 ```bash
 node tests/harness.mjs
