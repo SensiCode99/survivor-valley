@@ -16,6 +16,8 @@
      8. Mute + pause — master-gain toggle, persistence, frozen match (issue #10)
      9. Weather & time of day — seeded sky determinism, per-weather effects,
         smooth transitions, live HUD, pause freeze, ENV_ENABLED mutation control
+    10. Polish pass — momentum movement build/settle, loot magnet (and its
+        arming gate), unarmed-compass render paths
 
    A test-only export hook is appended to the evaluated source so the
    harness can reach the game's internal state; the shipped index.html
@@ -747,6 +749,51 @@ section('weather & time of day — seeded sky, real effects, smooth transitions'
     for (let i = 0; i < 200; i++) G2.step(STEP);
     check('mutated build: live match never leaves clear', G2.envNow.type === 'clear' && G2.envNow.audio === 1);
   }
+}
+
+/* =====================================================================
+   10. Polish pass — momentum movement, loot magnet, unarmed compass
+   ===================================================================== */
+section('polish pass — momentum, magnet and compass');
+{
+  G.startGame();
+  for (const f of G.fighters) if (!f.isPlayer) f.alive = false;   // isolate the test subject
+  const p = G.player;
+  p.x = 1300; p.y = 600; p.vx = 0; p.vy = 0;
+  for (const k of Object.keys(G.keys)) G.keys[k] = false;
+  /* momentum: velocity builds toward full speed instead of teleporting */
+  G.keys['d'] = true;
+  sim(0.02);
+  check('momentum: velocity builds, not instant', p.vx > 0 && p.vx < 200, 'vx=' + p.vx.toFixed(1));
+  sim(0.3);
+  check('momentum: reaches full run speed', Math.abs(p.vx - 235) < 2, 'vx=' + p.vx.toFixed(1));
+  G.keys['d'] = false;
+  sim(0.3);
+  check('momentum: settles to a stop when input ends', Math.hypot(p.vx, p.vy) < 1, 'v=' + Math.hypot(p.vx, p.vy).toFixed(2));
+  /* loot magnet: a weapon 55 px away slides in and is scooped hands-free */
+  p.weapon = 'fists'; p.x = 1300; p.y = 600; p.vx = 0; p.vy = 0;
+  G.pickups.length = 0;
+  G.pickups.push({ x: p.x + 55, y: p.y, kind: 'rifle', bob: 0 });
+  sim(0.6);
+  check('loot magnet: nearby weapon scooped without pixel-hunting', p.weapon === 'rifle', 'weapon=' + p.weapon);
+  /* the magnet respects the arming rule: fresh loot stays put until armed */
+  G.pickups.length = 0;
+  p.weapon = 'fists';
+  const armed = { x: p.x + 55, y: p.y, kind: 'pistol', bob: 0, armT: 5 };
+  G.pickups.push(armed);
+  sim(0.3);
+  check('loot magnet: un-armed loot is not pulled', Math.hypot(armed.x - p.x, armed.y - p.y) > 50 && p.weapon === 'fists');
+  /* compass: rendering an unarmed player with off-screen loot never throws,
+     and retires quietly once armed (both paths exercised headlessly) */
+  G.pickups.length = 0;
+  G.pickups.push({ x: 100, y: 100, kind: 'shotgun', bob: 0 });
+  let threw = false;
+  try { G.render(0.5); } catch (e) { threw = true; }
+  check('unarmed compass renders clean with off-screen loot', !threw);
+  p.weapon = 'shotgun';
+  threw = false;
+  try { G.render(0.6); } catch (e) { threw = true; }
+  check('compass retired once armed — render still clean', !threw);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
