@@ -796,5 +796,27 @@ section('polish pass — momentum, magnet and compass');
   check('compass retired once armed — render still clean', !threw);
 }
 
+section('spawn weapon guarantee — never a bare-handed first minute');
+{
+  /* across many drops, a Pistol or Machete always lands within ~1 screen
+     (400px) of the player's spawn — the first fight never waits on luck */
+  let allNear = true, allKinds = true, worst = 0;
+  for (let i = 0; i < 25; i++){
+    G.resetGame();
+    const p = G.player;
+    let best = Infinity;
+    for (const pk of G.pickups){
+      if (pk.kind === 'bandage') continue;
+      best = Math.min(best, Math.hypot(pk.x - p.x, pk.y - p.y));
+    }
+    worst = Math.max(worst, best);
+    if (!(best <= 400)) allNear = false;
+    const near = G.pickups.filter(pk => Math.hypot(pk.x - p.x, pk.y - p.y) <= 400);
+    if (!near.some(pk => pk.kind === 'pistol' || pk.kind === 'machete')) allKinds = false;
+  }
+  check('a weapon lands within 400px of spawn on every drop', allNear, 'worst=' + worst.toFixed(0));
+  check('the near weapon is a Pistol or Machete', allKinds);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
