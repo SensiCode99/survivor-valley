@@ -482,6 +482,22 @@ function dropLoot(n){
   for (let i=0;i<8;i++){ const p=spawnPos(); pickups.push({ x:p.x, y:p.y, kind:'bandage', bob:rand(0,TAU) }); }
 }
 
+/* The drop should never open with a bare-handed sprint across the map:
+   one real weapon always lands a short run from the player's spawn. */
+function guaranteeSpawnWeapon(){
+  const kind = Math.random() < 0.5 ? 'pistol' : 'machete';
+  for (let tries=0; tries<40; tries++){
+    const a = rand(0,TAU), d = rand(220,340);
+    const x = Math.max(60, Math.min(WORLD.w-60, player.x + Math.cos(a)*d));
+    const y = Math.max(60, Math.min(WORLD.h-60, player.y + Math.sin(a)*d));
+    let bad = false;
+    for (const o of obstacles)
+      if (x>o.x-24 && x<o.x+o.w+24 && y>o.y-24 && y<o.y+o.h+24){ bad=true; break; }
+    if (!bad){ pickups.push({ x, y, kind, bob:rand(0,TAU) }); return; }
+  }
+  pickups.push({ x:player.x+120, y:player.y, kind, bob:0 });
+}
+
 function resetGame(seedOpt){
   fighters = []; bullets = []; pickups = []; particles = []; floaters = [];
   kills = 0; placement = 24; zoneStage = 0;
@@ -503,6 +519,7 @@ function resetGame(seedOpt){
   spawnT = SPAWN_GRACE;
   for (let i=0;i<23;i++) fighters.push(makeFighter(BOT_NAMES[i], false, i+1));
   dropLoot(46);
+  guaranteeSpawnWeapon();
   feed.length = 0; feedEl.innerHTML = '';
   updateHUD();
 }

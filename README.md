@@ -26,6 +26,7 @@ No downloads, no accounts, no ads. Desktop or phone.
 - **Six-stage toxic gas** — the circle shrinks in stages, from a 4 HP/s tickle to a 30 HP/s finisher, so every match ends in a duel, not a camp-out
 - **Living weather & daylight** — every match rolls its own seeded sky: clear, rain, fog and storm segments crossfade as the match runs, and the clock slides from dawn toward night. Fog and darkness shorten everyone's sightlines, rain swallows distant gunfire, and storm gusts physically shove every survivor — see [Weather & time of day](#weather--time-of-day)
 - **You can't lose yourself** — you spawn in an ivory-and-gold double ring with a light-pillar beacon and a 2.5-second grace window while you get your bearings
+- **A weapon near every drop** — a Pistol or Machete always lands a short run from your spawn, so the first fight never waits on loot luck
 - **Kill feed** (top-right) announcing every takedown and how it happened, plus kill banners and a **FINAL DUEL** callout when the valley narrows to two
 - **Minimap** (bottom-right) with the safe circle, the *next* circle, points of interest and every living survivor
 - **Game feel** — hitmarkers, bullet tracers, screen shake, a low-health heartbeat, and end-of-match stats: placement, kills, damage dealt and taken, accuracy and time survived
